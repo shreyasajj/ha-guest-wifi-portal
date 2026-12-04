@@ -1,18 +1,35 @@
-# Weekly dependency PRs. CI merges them on its own once "CI passed" is green
-# (job "Merge Dependabot PR" in workflows/ci.yml), which then publishes a release for HACS.
+# .github/dependabot.yml: weekly grouped updates of the pip dependencies and of the pinned
+# GitHub Actions (the shreyasajj/ci workflows are used at @latest and need no updates). Every
+# update is auto-merged once CI passes (workflows/automerge.yml), and the merge is released.
 version: 2
 updates:
-  - package-ecosystem: pip
-    directory: /
-    schedule: { interval: weekly, day: monday, time: "06:00" }
-    open-pull-requests-limit: 5
-    groups:
-      python-minor-patch:
-        update-types: [minor, patch]
-
   - package-ecosystem: github-actions
     directory: /
-    schedule: { interval: weekly, day: monday, time: "06:00" }
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+    # Wait a week before proposing a new release; security updates are not delayed.
+    cooldown:
+      default-days: 7
     groups:
-      actions:
+      github-actions:
         patterns: ["*"]
+    commit-message:
+      prefix: fix(deps)
+
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+    open-pull-requests-limit: 5
+    # Wait a week before proposing a new release; security updates are not delayed.
+    cooldown:
+      default-days: 7
+    groups:
+      pip:
+        patterns: ["*"]
+    commit-message:
+      prefix: fix(deps)

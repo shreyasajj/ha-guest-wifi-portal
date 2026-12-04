@@ -120,27 +120,17 @@ To test against a newer Home Assistant, bump `pytest-homeassistant-custom-compon
 
 ### Repository setup
 
-CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`:
+CI (`.github/workflows/ci.yml`) uses the shared workflows of [shreyasajj/ci](https://github.com/shreyasajj/ci) and runs on every pull request and push to `main`:
 
-- **Tests:** the integration tests against a real Home Assistant core.
-- **Hassfest:** Home Assistant's own validator for `manifest.json`, `services.yaml`, `strings.json` and translations.
-- **HACS validation:** checks the repo is installable through HACS.
-- **CI passed:** fails if any of the above failed. It's the only check `main` requires.
+- **Tests:** the component tests (the integration in a real Home Assistant core, with the portal's HTTP API mocked), with line and branch coverage of `custom_components/guest_wifi`.
+- **Hassfest and HACS validation:** Home Assistant's own validator for `manifest.json`, `services.yaml`, `strings.json` and translations, and a check that the repo is installable through HACS.
+- **report / CI passed:** the test and coverage report on the run's summary page. It fails if any of the above failed, and it's the only check `main` requires.
 
-Create the repo and block merges unless CI passes (from this folder):
+The repo must be **public**: HACS can't install from private repos, and the HACS validation checks for a description and topics. Repository settings, the ruleset on `main` (a pull request with **report / CI passed** green and up to date, no force-pushes or deleting `main`) and the GitHub App secrets are set up with `scripts/setup_repo.py` from shreyasajj/ci.
 
-```bash
-git init -b main && git add . && git commit -m "Initial commit"
-gh repo create ha-guest-wifi-portal --public --source . --push \
-  --description "Home Assistant integration for the self-hosted guest Wi-Fi portal"
-gh repo edit shreyasajj/ha-guest-wifi-portal --add-topic home-assistant,hacs,hacs-integration
-.github/protect-main.sh shreyasajj/ha-guest-wifi-portal
-```
+**Dependency updates and releases:**
 
-The repo must be **public**: HACS can't install from private repos, and the HACS validation checks for a description and topics. The ruleset (`.github/ruleset-main.json`) requires a pull request with **CI passed** green and up to date, and blocks force-pushes and deleting `main`. You can merge your own PRs.
-
-**Dependency updates and releases (already set up):**
-
-- **Dependabot** (`.github/dependabot.yml`) opens PRs every Monday for the test dependencies and GitHub Actions, plus security updates as soon as an advisory is published.
-- **Auto-merge:** the **Merge Dependabot PR** job merges a Dependabot PR once **CI passed** is green. If `main` moved on, it comments `@dependabot rebase` and merges after CI passes again. A PR that fails CI stays open. A new `pytest-homeassistant-custom-component` means a new Home Assistant core to test against, so the integration only merges updates that keep working on the latest HA.
-- **Releases:** every merge to `main` publishes a GitHub release `vX.Y.Z` with generated notes and `guest_wifi.zip` attached. `hacs.json` has `zip_release` on, so HACS installs that zip, and its `manifest.json` carries the release version. You don't need to edit `version` by hand. The patch number goes up by default. For a minor or major release: **Actions > CI > Run workflow**, pick `minor` or `major`.
+- **Dependabot** (`.github/dependabot.yml`) opens grouped PRs every Monday for the test dependencies and GitHub Actions, after a 7-day cooldown, plus security updates as soon as an advisory is published.
+- **Auto-merge** (`.github/workflows/automerge.yml`) turns on auto-merge for every Dependabot PR, so it merges once **report / CI passed** is green. A PR that fails CI stays open. A new `pytest-homeassistant-custom-component` means a new Home Assistant core to test against, so the integration only merges updates that keep working on the latest HA.
+- **Releases:** every merge to `main` publishes a GitHub release `vX.Y.Z` with `guest_wifi.zip` attached. `hacs.json` has `zip_release` on, so HACS installs that zip, and its `manifest.json` carries the release version. You don't need to edit `version` by hand. The commit messages pick the version: `feat:` raises the minor number, `feat!:` or a `BREAKING CHANGE:` footer the major number, anything else the patch number.
+- **CodeQL fix PRs** (`.github/workflows/codeql-fix-prs.yml`) opens a PR with GitHub's suggested fix for each open CodeQL alert, once a day. Those are never merged automatically.
