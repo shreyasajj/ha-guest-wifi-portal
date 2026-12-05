@@ -1,4 +1,5 @@
 """Shared entity base + helper that adds and removes entities as people/devices come and go."""
+
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
@@ -20,12 +21,16 @@ class GuestWifiEntity(CoordinatorEntity[GuestWifiCoordinator]):
             identifiers={(DOMAIN, coordinator.entry.entry_id)},
             name="Guest Wi-Fi",
             manufacturer="Guest Wi-Fi Portal",
-            configuration_url=coordinator.client._url + "/admin",  # noqa: SLF001
+            configuration_url=coordinator.client._url + "/admin",
         )
 
 
-def track_new(coordinator: GuestWifiCoordinator, add_entities: Callable, keys: Callable[[dict], Iterable[str]],
-              factory: Callable[[str], object]) -> Callable[[], None]:
+def track_new(
+    coordinator: GuestWifiCoordinator,
+    add_entities: Callable,
+    keys: Callable[[dict], Iterable[str]],
+    factory: Callable[[str], object],
+) -> Callable[[], None]:
     """Add one entity per key when it shows up in coordinator data, and remove it when it's gone.
 
     A person or device leaves the data when the portal revokes or removes it. Its entity is then

@@ -1,4 +1,5 @@
 """Config flow (portal URL + API token) and options flow (notify target for approvals)."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -21,8 +22,12 @@ class GuestWifiConfigFlow(ConfigFlow, domain=DOMAIN):
             url = user_input[CONF_URL].rstrip("/")
             await self.async_set_unique_id(url)
             self._abort_if_unique_id_configured()
-            client = PortalClient(async_get_clientsession(self.hass, verify_ssl=user_input[CONF_VERIFY_SSL]),
-                                  url, user_input[CONF_TOKEN], user_input[CONF_VERIFY_SSL])
+            client = PortalClient(
+                async_get_clientsession(self.hass, verify_ssl=user_input[CONF_VERIFY_SSL]),
+                url,
+                user_input[CONF_TOKEN],
+                user_input[CONF_VERIFY_SSL],
+            )
             try:
                 await client.status()
             except PortalAuthError:
@@ -31,11 +36,13 @@ class GuestWifiConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "cannot_connect"
             else:
                 return self.async_create_entry(title="Guest Wi-Fi", data={**user_input, CONF_URL: url})
-        schema = vol.Schema({
-            vol.Required(CONF_URL, default=(user_input or {}).get(CONF_URL, "http://")): str,
-            vol.Required(CONF_TOKEN): str,
-            vol.Required(CONF_VERIFY_SSL, default=True): bool,
-        })
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_URL, default=(user_input or {}).get(CONF_URL, "http://")): str,
+                vol.Required(CONF_TOKEN): str,
+                vol.Required(CONF_VERIFY_SSL, default=True): bool,
+            }
+        )
         return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
 
     @staticmethod
@@ -53,5 +60,7 @@ class GuestWifiOptionsFlow(OptionsFlow):
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema({vol.Optional(CONF_NOTIFY, default=current): str}),
-            description_placeholders={"services": ", ".join(s for s in notify_services if "mobile_app" in s) or "none found"},
+            description_placeholders={
+                "services": ", ".join(s for s in notify_services if "mobile_app" in s) or "none found"
+            },
         )

@@ -1,4 +1,5 @@
 """One device_tracker per person, driven by their tracked phone."""
+
 from __future__ import annotations
 
 from homeassistant.components.device_tracker import SourceType, TrackerEntity
@@ -12,9 +13,11 @@ from .entity import GuestWifiEntity, track_new
 
 async def async_setup_entry(hass: HomeAssistant, entry: GuestWifiConfigEntry, add: AddEntitiesCallback) -> None:
     coord = entry.runtime_data
-    entry.async_on_unload(track_new(
-        coord, add, lambda d: [p["person_uid"] for p in d.get("people", [])],
-        lambda uid: PersonTracker(coord, uid)))
+    entry.async_on_unload(
+        track_new(
+            coord, add, lambda d: [p["person_uid"] for p in d.get("people", [])], lambda uid: PersonTracker(coord, uid)
+        )
+    )
 
 
 class PersonTracker(GuestWifiEntity, TrackerEntity):
@@ -67,7 +70,9 @@ class PersonTracker(GuestWifiEntity, TrackerEntity):
             "phones": p.get("phones"),
             "email": p.get("email"),
             "tracked_device_mac": p.get("tracked_device_mac"),
-            "ip": next((d["current_ip"] for d in p.get("devices", []) if d["mac"] == p.get("tracked_device_mac")), None),
+            "ip": next(
+                (d["current_ip"] for d in p.get("devices", []) if d["mac"] == p.get("tracked_device_mac")), None
+            ),
             "device_count": len([d for d in p.get("devices", []) if not d["revoked"]]),
             "blocked": p.get("blocked"),
             "home_changed_at": p.get("home_changed_at"),
