@@ -30,8 +30,7 @@ jobs:
       # The tests load the whole integration into a real Home Assistant core with the portal's HTTP
       # API mocked: component tests.
       component: tests
-      # The repository has no linter configured yet.
-      lint: ""
+      # lint: the shared default, ruff check and ruff format --check (settings in ruff.toml).
       ha-validate: true
 
   report:

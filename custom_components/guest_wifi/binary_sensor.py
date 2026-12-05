@@ -1,4 +1,5 @@
 """One connectivity binary_sensor per guest device."""
+
 from __future__ import annotations
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
@@ -13,8 +14,9 @@ ICONS = {"phone": "mdi:cellphone", "other": "mdi:devices"}
 
 async def async_setup_entry(hass: HomeAssistant, entry: GuestWifiConfigEntry, add: AddEntitiesCallback) -> None:
     coord = entry.runtime_data
-    entry.async_on_unload(track_new(
-        coord, add, lambda d: [x["mac"] for x in d.get("devices", [])], lambda mac: DeviceOnline(coord, mac)))
+    entry.async_on_unload(
+        track_new(coord, add, lambda d: [x["mac"] for x in d.get("devices", [])], lambda mac: DeviceOnline(coord, mac))
+    )
 
 
 class DeviceOnline(GuestWifiEntity, BinarySensorEntity):
@@ -55,5 +57,17 @@ class DeviceOnline(GuestWifiEntity, BinarySensorEntity):
     @property
     def extra_state_attributes(self) -> dict:
         d = self._device or {}
-        return {k: d.get(k) for k in ("mac", "type", "nickname", "person_uid", "person_name", "current_ip",
-                                       "first_seen", "last_seen", "device_id")}
+        return {
+            k: d.get(k)
+            for k in (
+                "mac",
+                "type",
+                "nickname",
+                "person_uid",
+                "person_name",
+                "current_ip",
+                "first_seen",
+                "last_seen",
+                "device_id",
+            )
+        }

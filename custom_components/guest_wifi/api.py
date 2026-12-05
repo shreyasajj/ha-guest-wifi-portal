@@ -1,4 +1,5 @@
 """Small async client for the Guest Wi-Fi portal REST API and its SSE stream."""
+
 from __future__ import annotations
 
 import asyncio
@@ -34,7 +35,11 @@ class PortalClient:
     async def _request(self, method: str, path: str, json_body: dict | None = None) -> Any:
         try:
             async with self._session.request(
-                method, f"{self._url}{path}", headers=self._headers, json=json_body, ssl=self._ssl,
+                method,
+                f"{self._url}{path}",
+                headers=self._headers,
+                json=json_body,
+                ssl=self._ssl,
                 timeout=aiohttp.ClientTimeout(total=20),
             ) as resp:
                 if resp.status == 401:
@@ -44,7 +49,7 @@ class PortalClient:
                 if resp.status >= 400:
                     raise PortalError(f"{method} {path}: HTTP {resp.status} {await resp.text()}")
                 return await resp.json()
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        except (TimeoutError, aiohttp.ClientError) as exc:
             raise PortalError(str(exc)) from exc
 
     async def status(self) -> dict:
@@ -74,7 +79,9 @@ class PortalClient:
         if last_event_id:
             headers["Last-Event-ID"] = last_event_id
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=15, sock_read=60)  # server pings every 15 s
-        async with self._session.get(f"{self._url}/api/events", headers=headers, ssl=self._ssl, timeout=timeout) as resp:
+        async with self._session.get(
+            f"{self._url}/api/events", headers=headers, ssl=self._ssl, timeout=timeout
+        ) as resp:
             if resp.status == 401:
                 raise PortalAuthError("invalid token")
             if resp.status >= 400:
@@ -94,8 +101,9 @@ class PortalClient:
                 # id:/event:/retry:/comments are carried inside the JSON payload or ignored
 
 
-async def run_event_stream(client: PortalClient, on_event: Callable[[dict], Awaitable[None]],
-                           on_connected: Callable[[bool], Awaitable[None]]) -> None:
+async def run_event_stream(
+    client: PortalClient, on_event: Callable[[dict], Awaitable[None]], on_connected: Callable[[bool], Awaitable[None]]
+) -> None:
     """Keep an SSE connection open forever, reconnecting with backoff and replaying missed events."""
     last_id: str | None = None
     delay = 2

@@ -1,4 +1,5 @@
 """Guest Wi-Fi portal integration (OPNsense captive portal + Nextcloud contacts)."""
+
 from __future__ import annotations
 
 import voluptuous as vol
@@ -19,8 +20,12 @@ type GuestWifiConfigEntry = ConfigEntry[GuestWifiCoordinator]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: GuestWifiConfigEntry) -> bool:
-    client = PortalClient(async_get_clientsession(hass, verify_ssl=entry.data.get(CONF_VERIFY_SSL, True)),
-                          entry.data[CONF_URL], entry.data[CONF_TOKEN], entry.data.get(CONF_VERIFY_SSL, True))
+    client = PortalClient(
+        async_get_clientsession(hass, verify_ssl=entry.data.get(CONF_VERIFY_SSL, True)),
+        entry.data[CONF_URL],
+        entry.data[CONF_TOKEN],
+        entry.data.get(CONF_VERIFY_SSL, True),
+    )
     coordinator = GuestWifiCoordinator(hass, entry, client)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
@@ -42,7 +47,9 @@ async def _options_updated(hass: HomeAssistant, entry: GuestWifiConfigEntry) -> 
 
 def _coordinator(hass: HomeAssistant) -> GuestWifiCoordinator:
     for entry in hass.config_entries.async_entries(DOMAIN):
-        if entry.state is ConfigEntryState.LOADED and isinstance(getattr(entry, "runtime_data", None), GuestWifiCoordinator):
+        if entry.state is ConfigEntryState.LOADED and isinstance(
+            getattr(entry, "runtime_data", None), GuestWifiCoordinator
+        ):
             return entry.runtime_data
     raise HomeAssistantError("Guest Wi-Fi is not set up")
 
@@ -63,7 +70,9 @@ def _register_services(hass: HomeAssistant) -> None:
         return result
 
     async def approve(c: ServiceCall):
-        return await call(lambda cl: cl.approve(c.data["request_id"], c.data["save_birthday"], c.data.get("contact_uid")))
+        return await call(
+            lambda cl: cl.approve(c.data["request_id"], c.data["save_birthday"], c.data.get("contact_uid"))
+        )
 
     async def deny(c: ServiceCall):
         return await call(lambda cl: cl.deny(c.data["request_id"]))
@@ -78,16 +87,38 @@ def _register_services(hass: HomeAssistant) -> None:
         return await call(lambda cl: cl.revoke_person(c.data["person_uid"]))
 
     opt = SupportsResponse.OPTIONAL
-    hass.services.async_register(DOMAIN, "approve_request", approve, vol.Schema({
-        vol.Required("request_id"): cv.string,
-        vol.Optional("save_birthday", default=True): cv.boolean,
-        vol.Optional("contact_uid"): cv.string,
-    }), supports_response=opt)
-    hass.services.async_register(DOMAIN, "deny_request", deny, vol.Schema({vol.Required("request_id"): cv.string}),
-                                 supports_response=opt)
-    hass.services.async_register(DOMAIN, "revoke_device", revoke_device, vol.Schema({
-        vol.Optional("device_id"): vol.Any(cv.positive_int, cv.string),
-        vol.Optional("mac"): cv.string,
-    }), supports_response=opt)
-    hass.services.async_register(DOMAIN, "revoke_person", revoke_person,
-                                 vol.Schema({vol.Required("person_uid"): cv.string}), supports_response=opt)
+    hass.services.async_register(
+        DOMAIN,
+        "approve_request",
+        approve,
+        vol.Schema(
+            {
+                vol.Required("request_id"): cv.string,
+                vol.Optional("save_birthday", default=True): cv.boolean,
+                vol.Optional("contact_uid"): cv.string,
+            }
+        ),
+        supports_response=opt,
+    )
+    hass.services.async_register(
+        DOMAIN, "deny_request", deny, vol.Schema({vol.Required("request_id"): cv.string}), supports_response=opt
+    )
+    hass.services.async_register(
+        DOMAIN,
+        "revoke_device",
+        revoke_device,
+        vol.Schema(
+            {
+                vol.Optional("device_id"): vol.Any(cv.positive_int, cv.string),
+                vol.Optional("mac"): cv.string,
+            }
+        ),
+        supports_response=opt,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        "revoke_person",
+        revoke_person,
+        vol.Schema({vol.Required("person_uid"): cv.string}),
+        supports_response=opt,
+    )
