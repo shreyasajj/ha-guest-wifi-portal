@@ -21,7 +21,7 @@ jobs:
   ci:
     permissions:
       contents: read
-    uses: shreyasajj/ci/.github/workflows/python.yml@latest
+    uses: shreyasajj/ci/.github/workflows/python.yml@feat/level-image-and-artifacts
     with:
       # pytest-homeassistant-custom-component pins a Home Assistant release that needs Python 3.14.
       python-version: "3.14"
@@ -40,7 +40,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: shreyasajj/ci/.github/workflows/report.yml@latest
+    uses: shreyasajj/ci/.github/workflows/report.yml@feat/level-image-and-artifacts
     with:
       needs: ${{ toJSON(needs) }}
       # Turn the 100% standard into a gate once the repository reaches it:
@@ -51,7 +51,7 @@ jobs:
     if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
     permissions:
       contents: read
-    uses: shreyasajj/ci/.github/workflows/next-version.yml@latest
+    uses: shreyasajj/ci/.github/workflows/next-version.yml@feat/level-image-and-artifacts
     with:
       # Only used when no vX.Y.Z tag exists. The releases so far go up to v0.1.5, and the next one
       # continues from that tag.
@@ -73,7 +73,7 @@ jobs:
       # as the release-ha-zip artifact, named guest_wifi.zip after hacs.json. The repository's
       # manifest.json is not changed.
       - name: Package the integration
-        uses: shreyasajj/ci/actions/ha-package@latest
+        uses: shreyasajj/ci/actions/ha-package@feat/level-image-and-artifacts
         with:
           version: ${{ needs.version.outputs.version }}
 
@@ -82,7 +82,7 @@ jobs:
     if: needs.version.outputs.release == 'true'
     permissions:
       contents: write
-    uses: shreyasajj/ci/.github/workflows/publish.yml@latest
+    uses: shreyasajj/ci/.github/workflows/publish.yml@feat/level-image-and-artifacts
     with:
       version: ${{ needs.version.outputs.version }}
       tag: ${{ needs.version.outputs.tag }}
