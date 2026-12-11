@@ -64,9 +64,7 @@ When a person registers a passkey for secure guest access, the portal asks you t
 > **Guest Wi‑Fi: passkey approval**
 > Maya Chen registered a new passkey and is asking for secure guest access.
 > Passkey: Maya's iPhone (additional passkey) · 14:32
-> Confirmation code: 482913
-> Before approving, confirm with Maya Chen, in person or by a call you place yourself, that this code matches the one on their screen.
-> Tap to open the admin page and decide there.
+> Open the admin page (tap here), compare the code shown there with the one on Maya Chen's screen, and confirm with them over a channel you start yourself (in person, or a call to the number in your contacts) before approving.
 > [Open admin page]
 
 - There is exactly one action, *Open admin page*, and tapping the notification itself opens the same page. It uses the portal's `admin_url` for the request (the mobile app `URI` action plus `url` / `clickAction`, so it works on iOS and Android). The page must be reachable from your phone, for example over your VPN. If the portal sends no `admin_url`, or one that isn't `http(s)`, there is no action and the message tells you to open the portal's admin page yourself.
@@ -126,7 +124,7 @@ requests:
     admin_url: https://wifi-admin.home.example/admin/passkeys/7   # "" when the portal doesn't know its address
 ```
 
-The confirmation code is deliberately not an attribute. The count follows the events right away and is checked against the portal's snapshot every 5 minutes and after every reconnect.
+The portal never sends the confirmation code: it is shown only on the guest's screen and in the portal's admin page. The count follows the events right away and is checked against the portal's snapshot every 5 minutes and after every reconnect.
 
 ### One entity per person
 
@@ -164,7 +162,7 @@ Tip: add a person's tracker to a Home Assistant **Person** together with the Uni
 
 `guest_wifi_approval_requested` and `guest_wifi_approval_resolved` carry the request, including `kind`, `entered_name` and `entered_phone`. `decided_by` on `guest_wifi_approval_resolved` is `admin_ui`, `home_assistant` or `auto_approve`. `guest_wifi_auto_approve_changed` carries the same object as the `auto_approve` attribute.
 
-The passkey events carry what the portal sends: `guest_wifi_passkey_requested` has `id`, `person_uid`, `person_name`, `credential_name`, `kind`, `confirm_code`, `created_at`, `expires_at`, `device_hint` and `admin_url`; the five resolving events have `id`, `person_uid`, `person_name`, `credential_name`, `kind`, `status` and `decided_by`; `guest_wifi_passkeys_reset` has `person_uid`, `person_name`, `revoked` and `decided_by`; the app session events have `id`, `app_id`, `person_uid`, `person_name` and `reason`. They are information for automations. Passkeys can only be decided in the portal's admin page, so there is no service for it. Because `guest_wifi_passkey_requested` carries the confirmation code, don't forward it to anything the person might see.
+The passkey events carry what the portal sends: `guest_wifi_passkey_requested` has `id`, `person_uid`, `person_name`, `credential_name`, `kind`, `created_at`, `expires_at`, `device_hint` and `admin_url`; the five resolving events have `id`, `person_uid`, `person_name`, `credential_name`, `kind`, `status` and `decided_by`; `guest_wifi_passkeys_reset` has `person_uid`, `person_name`, `revoked` and `decided_by`; the app session events have `id`, `app_id`, `person_uid`, `person_name` and `reason`. They are information for automations. Passkeys can only be decided in the portal's admin page, so there is no service for it. If a portal ever sent a `confirm_code` field, the integration would drop it before notifying or firing the event.
 
 ## Services
 
