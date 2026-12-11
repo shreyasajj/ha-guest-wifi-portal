@@ -93,7 +93,7 @@ With an older portal that doesn't send these yet, `kind` is `birthday`, `entered
 
 ### One entity per person
 
-Each person is a Home Assistant device of their own ("Guest Portal – Maya Chen") with one entity, `device_tracker.guest_portal_person_<name>`. The entity is tied to the contact, not the name: renaming the contact in Nextcloud keeps the entity and its history, and two people with the same name get `_2`. Its attributes:
+Each person is a Home Assistant device of their own, named after them ("Maya Chen"), with one entity that shows the same name and a person icon. Its ID is `device_tracker.guest_portal_person_<name>`. If the contact is renamed, the displayed name follows; the entity ID stays. The entity is tied to the contact, not the name: renaming the contact in Nextcloud keeps the entity and its history, and two people with the same name get `_2`. Its attributes:
 
 ```yaml
 person_uid: 6f1c...

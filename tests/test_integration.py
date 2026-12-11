@@ -220,7 +220,8 @@ async def test_entities(hass: HomeAssistant, aioclient_mock):
     devices = dr.async_get(hass)
     person_device = devices.async_get_device_by_identifier((DOMAIN, f"{entry.entry_id}_person_u1"), entry.entry_id)
     hub = devices.async_get_device_by_identifier((DOMAIN, entry.entry_id), entry.entry_id)
-    assert person_device.name == "Guest Portal – Maya Chen" and person_device.via_device_id == hub.id
+    assert person_device.name == "Maya Chen" and person_device.via_device_id == hub.id
+    assert maya.attributes["friendly_name"] == "Maya Chen" and maya.attributes["icon"] == "mdi:account"
     guests = _entity(hass, "sensor", "guests_home")
     assert guests.state == "1" and guests.attributes["elevated_names"] == ["Maya Chen"]
     assert guests.attributes["guests"] == [{"name": "Maya Chen", "access_level": "elevated"}]
@@ -611,6 +612,21 @@ async def test_auto_approve_changed_event_is_fired(hass: HomeAssistant, aioclien
     await entry.runtime_data._on_event({"id": 9, "type": "auto_approve_changed", "data": AUTO_APPROVE_ON})
     await hass.async_block_till_done()
     assert fired[0].data == AUTO_APPROVE_ON
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_renamed_contact_renames_the_entity_but_keeps_its_id(hass: HomeAssistant, aioclient_mock):
+    import copy
+
+    entry, _ = await _setup(hass, aioclient_mock)
+    entity_id = "device_tracker.guest_portal_person_maya_chen"
+    data = copy.deepcopy(SNAPSHOT)
+    data["people"][0]["name"] = "Maya Chen-Rivera"
+    entry.runtime_data.async_set_updated_data(data)
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).attributes["friendly_name"] == "Maya Chen-Rivera"
+    device = dr.async_get(hass).async_get_device_by_identifier((DOMAIN, f"{entry.entry_id}_person_u1"), entry.entry_id)
+    assert device.name == "Maya Chen-Rivera"
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from homeassistant.components.device_tracker import SourceType, TrackerEntity
 from homeassistant.components.zone import ENTITY_ID_HOME
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -50,7 +50,7 @@ def _device_view(device: dict) -> dict:
 class PersonTracker(GuestWifiEntity, TrackerEntity):
     """Home or away from the person's tracked phone; unknown while they have no phone registered."""
 
-    _attr_icon = "mdi:account-wifi"
+    _attr_icon = "mdi:account"
     _attr_name = None  # the entity is the person's device, so it carries the device's name
 
     def __init__(self, coordinator, person_uid: str, hub_device_id: str) -> None:
@@ -63,11 +63,21 @@ class PersonTracker(GuestWifiEntity, TrackerEntity):
         self.entity_id = person_entity_id(name)
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self._attr_unique_id)},
-            name=f"Guest Portal – {name}",
+            name=name,  # shown as the entity's name too; the entity ID keeps its guest_portal_person_ prefix
             manufacturer="Guest Wi-Fi Portal",
             model="Guest",
             via_device_id=hub_device_id,
         )
+        self._device_name = name
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Follow a renamed contact: the device (and so the entity) takes the new name, the entity ID stays."""
+        name = (self._person or {}).get("name")
+        if name and name != self._device_name and self.device_entry:
+            self._device_name = name
+            dr.async_get(self.hass).async_update_device(self.device_entry.id, name=name)
+        super()._handle_coordinator_update()
 
     @property
     def _person(self) -> dict | None:
