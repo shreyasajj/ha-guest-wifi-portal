@@ -1,0 +1,1 @@
+FROM ghcr.io/shreyasajj/guest-wifi-portal:0.8.0@sha256:27ab66d39863f98037ccb13be044d598c55d3140072dd0d3b5c23d49c4e3eed2
