@@ -628,3 +628,16 @@ async def test_renamed_contact_renames_the_entity_but_keeps_its_id(hass: HomeAss
     device = dr.async_get(hass).async_get_device_by_identifier((DOMAIN, f"{entry.entry_id}_person_u1"), entry.entry_id)
     assert device.name == "Maya Chen-Rivera"
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+def test_brand_icons_are_shipped_at_the_sizes_home_assistant_expects():
+    import struct
+    from pathlib import Path
+
+    brand = Path(__file__).parent.parent / "custom_components" / DOMAIN / "brand"
+    for name, size in (("icon.png", 256), ("icon@2x.png", 512)):
+        data = (brand / name).read_bytes()
+        assert data[:8] == b"\x89PNG\r\n\x1a\n", name
+        width, height, _depth, colour_type = struct.unpack(">IIBB", data[16:26])
+        assert (width, height) == (size, size), name
+        assert colour_type == 6, name  # RGBA: the rounded corners are transparent

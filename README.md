@@ -58,6 +58,8 @@ Copy `custom_components/guest_wifi` to `/config/custom_components/guest_wifi` an
 
 To switch tokens later (for example from a read-only to an access-admin token), open the integration's **⋮ > Reconfigure**. The integration asks the portal what the token may do, at start and whenever the connection comes back, and adds or removes `guest_wifi.set_access_level` to match.
 
+The integration ships its own icon (`custom_components/guest_wifi/brand/`), which Home Assistant shows on the integrations page and the device pages.
+
 ## Entities
 
 | Entity | Example | State |
