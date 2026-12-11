@@ -25,6 +25,14 @@ class PortalConflict(PortalError):
     """Request was already resolved."""
 
 
+class PortalForbidden(PortalError):
+    """The token is valid but may not do this (changing access levels needs an access-admin token)."""
+
+
+class PortalNotFound(PortalError):
+    """No such person, device, request or endpoint."""
+
+
 class PortalClient:
     def __init__(self, session: aiohttp.ClientSession, url: str, token: str, verify_ssl: bool = True) -> None:
         self._session = session
@@ -44,6 +52,10 @@ class PortalClient:
             ) as resp:
                 if resp.status == 401:
                     raise PortalAuthError("invalid token")
+                if resp.status == 403:
+                    raise PortalForbidden(await resp.text())
+                if resp.status == 404:
+                    raise PortalNotFound(f"{method} {path}: not found")
                 if resp.status == 409:
                     raise PortalConflict(await resp.text())
                 if resp.status >= 400:
@@ -57,6 +69,16 @@ class PortalClient:
 
     async def snapshot(self) -> dict:
         return await self._request("GET", "/api/snapshot")
+
+    async def can_change_access(self) -> bool:
+        """Whether this token is one of the portal's API_ACCESS_ADMIN_TOKENS. A portal too old to say: no."""
+        try:
+            return bool((await self._request("GET", "/api/token")).get("can_change_access"))
+        except PortalNotFound:
+            return False
+
+    async def set_access_level(self, person_uid: str, access_level: str) -> dict:
+        return await self._request("PUT", f"/api/people/{person_uid}/access", {"access_level": access_level})
 
     async def approve(self, request_id: str, save_birthday: bool = True, contact_uid: str | None = None) -> dict:
         body: dict[str, Any] = {"save_birthday": save_birthday}

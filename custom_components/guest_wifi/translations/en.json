@@ -3,7 +3,16 @@
     "step": {
       "user": {
         "title": "Connect to the guest Wi-Fi portal",
-        "description": "Use the portal's LAN address and one of the tokens from API_TOKENS in the portal's .env file.",
+        "description": "Use the portal's LAN address and a token from the portal's .env file. A token from API_TOKENS is read-only for access levels. A token from API_ACCESS_ADMIN_TOKENS also adds the guest_wifi.set_access_level action, so Home Assistant can grant and revoke elevated access. If .env holds sha256: hashes, enter the token itself, not the hash.",
+        "data": {
+          "url": "Portal URL",
+          "token": "API token",
+          "verify_ssl": "Verify TLS certificate"
+        }
+      },
+      "reconfigure": {
+        "title": "Change the portal connection",
+        "description": "Enter the token again, or a different one. With a token from API_ACCESS_ADMIN_TOKENS Home Assistant can change access levels (guest_wifi.set_access_level); with a token from API_TOKENS it can only read them.",
         "data": {
           "url": "Portal URL",
           "token": "API token",
@@ -16,7 +25,8 @@
       "invalid_auth": "The portal rejected this token."
     },
     "abort": {
-      "already_configured": "This portal is already set up."
+      "already_configured": "This portal is already set up.",
+      "reconfigure_successful": "Connection updated."
     }
   },
   "options": {
@@ -35,28 +45,67 @@
       "name": "Approve request",
       "description": "Approve a pending guest Wi-Fi approval request.",
       "fields": {
-        "request_id": {"name": "Request ID", "description": "ID from the approval_requested event or the pending approvals sensor."},
-        "save_birthday": {"name": "Save birthday", "description": "Write the entered birthday to the contact in Nextcloud."},
-        "contact_uid": {"name": "Contact UID", "description": "Which matched contact gets the birthday. Defaults to the first match."}
+        "request_id": {
+          "name": "Request ID",
+          "description": "ID from the approval_requested event or the pending approvals sensor."
+        },
+        "save_birthday": {
+          "name": "Save birthday",
+          "description": "Write the entered birthday to the contact in Nextcloud."
+        },
+        "contact_uid": {
+          "name": "Contact UID",
+          "description": "Which matched contact gets the birthday. Defaults to the first match."
+        }
       }
     },
     "deny_request": {
       "name": "Deny request",
       "description": "Deny a pending guest Wi-Fi approval request.",
-      "fields": {"request_id": {"name": "Request ID", "description": "ID of the request to deny."}}
+      "fields": {
+        "request_id": {
+          "name": "Request ID",
+          "description": "ID of the request to deny."
+        }
+      }
     },
     "revoke_device": {
       "name": "Revoke device",
       "description": "Remove a device's access and disconnect it.",
       "fields": {
-        "device_id": {"name": "Device ID", "description": "Portal device ID."},
-        "mac": {"name": "MAC address", "description": "Alternatively, the device's MAC address."}
+        "device_id": {
+          "name": "Device ID",
+          "description": "Portal device ID."
+        },
+        "mac": {
+          "name": "MAC address",
+          "description": "Alternatively, the device's MAC address."
+        }
       }
     },
     "revoke_person": {
       "name": "Revoke person",
       "description": "Revoke all of a person's devices and block future sign-ins.",
-      "fields": {"person_uid": {"name": "Person UID", "description": "The person's contact UID (person_uid attribute)."}}
+      "fields": {
+        "person_uid": {
+          "name": "Person UID",
+          "description": "The person's contact UID (person_uid attribute)."
+        }
+      }
+    },
+    "set_access_level": {
+      "name": "Set access level",
+      "description": "Grant or revoke a person's elevated access. Only offered when the portal token is one of API_ACCESS_ADMIN_TOKENS.",
+      "fields": {
+        "access_level": {
+          "name": "Access level",
+          "description": "standard or elevated. Applies to all of the person's devices at their next request."
+        },
+        "person_uid": {
+          "name": "Person UID",
+          "description": "Instead of a target: the person's contact UID (person_uid attribute)."
+        }
+      }
     }
   }
 }

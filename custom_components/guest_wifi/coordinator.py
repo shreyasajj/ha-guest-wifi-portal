@@ -32,6 +32,8 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.client = client
         self.entry = entry
         self.connected = False
+        # True when the token is an access-admin token: only then is guest_wifi.set_access_level offered.
+        self.can_change_access = False
         self._stream_task: asyncio.Task | None = None
         self._notified: set[str] = set()
         self._unsub_action = None
@@ -66,7 +68,17 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.connected = connected
             _LOGGER.info("Guest Wi-Fi live updates %s", "connected" if connected else "disconnected")
             if connected:
+                await self._recheck_token()
                 await self.async_request_refresh()
+
+    async def _recheck_token(self) -> None:
+        """The portal came back, maybe restarted with other tokens: reload if what ours may do changed."""
+        try:
+            allowed = await self.client.can_change_access()
+        except PortalError:
+            return
+        if allowed != self.can_change_access:
+            self.hass.config_entries.async_schedule_reload(self.entry.entry_id)
 
     async def _on_event(self, event: dict) -> None:
         etype, data = event.get("type"), event.get("data", {})

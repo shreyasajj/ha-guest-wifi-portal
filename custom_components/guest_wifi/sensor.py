@@ -19,6 +19,10 @@ class CountDescription(SensorEntityDescription):
     attrs: Callable[[dict], dict]
 
 
+def _home(data: dict) -> list[dict]:
+    return sorted((p for p in data.get("people", []) if p.get("home")), key=lambda p: p["name"])
+
+
 SENSORS = (
     CountDescription(
         key="guests_home",
@@ -27,7 +31,11 @@ SENSORS = (
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement="guests",
         value=lambda d: d["status"]["guests_home"],
-        attrs=lambda d: {"names": d["status"]["guests_home_names"]},
+        attrs=lambda d: {
+            "names": d["status"]["guests_home_names"],
+            "elevated_names": sorted(p["name"] for p in _home(d) if p.get("access_level") == "elevated"),
+            "guests": [{"name": p["name"], "access_level": p.get("access_level", "standard")} for p in _home(d)],
+        },
     ),
     CountDescription(
         key="unidentified",
@@ -82,4 +90,10 @@ class CountSensor(GuestWifiEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict:
         d = self.coordinator.data
-        return {**self.entity_description.attrs(d), "live_updates": self.coordinator.connected} if d else {}
+        if not d:
+            return {}
+        return {
+            **self.entity_description.attrs(d),
+            "live_updates": self.coordinator.connected,
+            "can_change_access": self.coordinator.can_change_access,
+        }
