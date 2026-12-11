@@ -10,6 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import GuestWifiConfigEntry
+from .const import AUTO_APPROVE_OFF, KIND_BIRTHDAY
 from .entity import GuestWifiEntity
 
 
@@ -63,9 +64,13 @@ SENSORS = (
                     "entered_birthday": a["entered_birthday"],
                     "created_at": a["created_at"],
                     "contact_uids": a["contact_uids"],
+                    "kind": a.get("kind") or KIND_BIRTHDAY,
+                    "entered_name": a.get("entered_name"),
+                    "entered_phone": a.get("entered_phone"),
                 }
                 for a in d.get("approvals", [])
-            ]
+            ],
+            "auto_approve": {**AUTO_APPROVE_OFF, **(d.get("auto_approve") or {})},
         },
     ),
 )

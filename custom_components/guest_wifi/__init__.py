@@ -13,7 +13,15 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import PortalClient, PortalConflict, PortalError, PortalForbidden, PortalNotFound
-from .const import ACCESS_LEVELS, CONF_TOKEN, CONF_URL, CONF_VERIFY_SSL, DOMAIN, SERVICE_SET_ACCESS_LEVEL
+from .const import (
+    ACCESS_LEVELS,
+    CONF_TOKEN,
+    CONF_URL,
+    CONF_VERIFY_SSL,
+    DOMAIN,
+    KIND_NEW_CONTACT,
+    SERVICE_SET_ACCESS_LEVEL,
+)
 from .coordinator import GuestWifiCoordinator
 from .entity import person_entity_id, person_uid_of
 
@@ -176,9 +184,10 @@ def _register_services(hass: HomeAssistant) -> None:
         return result
 
     async def approve(c: ServiceCall):
-        return await call(
-            lambda cl: cl.approve(c.data["request_id"], c.data["save_birthday"], c.data.get("contact_uid"))
-        )
+        rid = c.data["request_id"]
+        # For a person not in the contacts the portal always adds them; "don't save" would be rejected.
+        save = c.data["save_birthday"] or _coordinator(hass).request_kind(rid) == KIND_NEW_CONTACT
+        return await call(lambda cl: cl.approve(rid, save, c.data.get("contact_uid")))
 
     async def deny(c: ServiceCall):
         return await call(lambda cl: cl.deny(c.data["request_id"]))

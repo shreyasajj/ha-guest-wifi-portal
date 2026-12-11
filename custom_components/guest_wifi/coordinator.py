@@ -14,7 +14,16 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .api import PortalClient, PortalConflict, PortalError, run_event_stream
-from .const import ACTION_PREFIX, ACTIONS, CONF_NOTIFY, DOMAIN, EVENT_MAP, POLL_INTERVAL_SECONDS
+from .const import (
+    ACTION_PREFIX,
+    ACTIONS,
+    CONF_NOTIFY,
+    DOMAIN,
+    EVENT_MAP,
+    KIND_BIRTHDAY,
+    KIND_NEW_CONTACT,
+    POLL_INTERVAL_SECONDS,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,6 +45,8 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.can_change_access = False
         self._stream_task: asyncio.Task | None = None
         self._notified: set[str] = set()
+        # Requests we notified about, for actions that arrive before the next snapshot has them.
+        self._requests: dict[str, dict] = {}
         self._unsub_action = None
 
     # ------------------------------------------------------------ polling
@@ -101,25 +112,49 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             out.append((domain, service))
         return out
 
+    def request(self, rid: str) -> dict | None:
+        """The pending approval request with this ID, from the current snapshot or the notification sent."""
+        snapshot = (self.data or {}).get("approvals", [])
+        return next((r for r in snapshot if r.get("request_id") == rid), None) or self._requests.get(rid)
+
+    def request_kind(self, rid: str) -> str:
+        """birthday (a known contact without a birthday) or new_contact (a number not in the contacts)."""
+        return (self.request(rid) or {}).get("kind") or KIND_BIRTHDAY
+
     async def _notify_request(self, req: dict) -> None:
         rid = req.get("request_id")
         if not rid:
             return
         self._notified.add(rid)
+        self._requests[rid] = req
+        kind = req.get("kind") or KIND_BIRTHDAY
         targets = self._notify_targets()
         if not targets:
             return
         created = dt_util.parse_datetime(req.get("created_at") or "") or dt_util.utcnow()
         when = dt_util.as_local(created).strftime("%H:%M")
-        message = f"{req.get('contact_name') or 'Someone'} wants to join the guest Wi-Fi.\nEntered birthday: {req.get('entered_birthday')} · {when}"
-        data = {
-            "tag": rid,
-            "group": "guest_wifi",
-            "actions": [
+        name = req.get("contact_name") or req.get("entered_name") or "Someone"
+        birthday = f"Entered birthday: {req.get('entered_birthday')} · {when}"
+        if kind == KIND_NEW_CONTACT:
+            title = "Guest Wi-Fi: new person"
+            phone = f" ({req['entered_phone']})" if req.get("entered_phone") else ""
+            message = f"{name}{phone} is not in your contacts and wants to join the guest Wi-Fi.\n{birthday}"
+            actions = [
+                {"action": f"{ACTION_PREFIX}:APPROVE:{rid}", "title": "Approve and add to contacts"},
+                {"action": f"{ACTION_PREFIX}:DENY:{rid}", "title": "Deny", "destructive": True},
+            ]
+        else:
+            title = "Guest Wi-Fi approval"
+            message = f"{name} wants to join the guest Wi-Fi.\n{birthday}"
+            actions = [
                 {"action": f"{ACTION_PREFIX}:APPROVE:{rid}", "title": "Approve"},
                 {"action": f"{ACTION_PREFIX}:APPROVE_NO_SAVE:{rid}", "title": "Approve (don't save)"},
                 {"action": f"{ACTION_PREFIX}:DENY:{rid}", "title": "Deny", "destructive": True},
-            ],
+            ]
+        data = {
+            "tag": rid,
+            "group": "guest_wifi",
+            "actions": actions,
             "push": {"interruption-level": "time-sensitive"},
             "priority": "high",
             "ttl": 0,
@@ -127,7 +162,7 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for domain, service in targets:
             try:
                 await self.hass.services.async_call(
-                    domain, service, {"title": "Guest Wi-Fi approval", "message": message, "data": data}, blocking=False
+                    domain, service, {"title": title, "message": message, "data": data}, blocking=False
                 )
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.warning("notify %s.%s failed: %s", domain, service, exc)
@@ -136,6 +171,7 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not rid:
             return
         self._notified.discard(rid)
+        self._requests.pop(rid, None)
         for domain, service in self._notify_targets():
             try:
                 await self.hass.services.async_call(
@@ -157,23 +193,35 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         self.hass.async_create_task(self._resolve(verb, rid))
 
+    async def _send(self, message: str) -> None:
+        for domain, service in self._notify_targets():
+            try:
+                await self.hass.services.async_call(
+                    domain, service, {"title": "Guest Wi-Fi", "message": message}, blocking=False
+                )
+            except Exception as exc:  # noqa: BLE001
+                _LOGGER.warning("notify %s.%s failed: %s", domain, service, exc)
+
     async def _resolve(self, verb: str, rid: str) -> None:
+        req = self.request(rid) or {}
         try:
             if verb == "DENY":
                 await self.client.deny(rid)
             else:
-                res = await self.client.approve(rid, save_birthday=(verb == "APPROVE"))
+                # A new contact is always added on approval; there is no "don't save" for it.
+                save = verb == "APPROVE" or self.request_kind(rid) == KIND_NEW_CONTACT
+                res = await self.client.approve(rid, save_birthday=save)
                 if res.get("error") or res.get("note"):
-                    for domain, service in self._notify_targets():
-                        await self.hass.services.async_call(
-                            domain,
-                            service,
-                            {"title": "Guest Wi-Fi", "message": res.get("error") or res.get("note")},
-                            blocking=False,
-                        )
+                    await self._send(res.get("error") or res.get("note"))
         except PortalConflict:
             _LOGGER.info("approval %s was already resolved", rid)
         except PortalError as exc:
             _LOGGER.error("could not resolve approval %s: %s", rid, exc)
+            if verb != "DENY":
+                # Still pending on the portal: keep the original notification so it can be tried again.
+                name = req.get("contact_name") or req.get("entered_name") or "the guest"
+                await self._send(f"Couldn't approve {name}. The request is still waiting.")
+                await self.async_request_refresh()
+                return
         await self._clear_notification(rid)
         await self.async_request_refresh()
