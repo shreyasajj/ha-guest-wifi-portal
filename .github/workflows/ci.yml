@@ -25,11 +25,19 @@ jobs:
     with:
       # pytest-homeassistant-custom-component pins a Home Assistant release that needs Python 3.14.
       python-version: "3.14"
+      # Compiled from requirements-test.in with hashes; see the README's Development section.
       install: pip install -r requirements-test.txt
       source: custom_components/guest_wifi
-      # The tests load the whole integration into a real Home Assistant core with the portal's HTTP
-      # API mocked: component tests.
-      component: tests
+      # Pure logic (the portal client, the SSE parser, helpers, sensor values): no Home Assistant core.
+      unit: tests/unit
+      # The whole integration in a real Home Assistant core, with the portal's HTTP API mocked.
+      component: tests/component
+      # The integration's portal client against the real portal image: tests/integration/Dockerfile
+      # pins a released ghcr.io/shreyasajj/guest-wifi-portal (moved by Dependabot), built in each test
+      # job (layer cache shared) and handed to the tests as CI_IMAGE.
+      integration: tests/integration
+      image-context: tests/integration
+      image-tag: guest-wifi-portal:it
       # lint: the shared default, ruff check and ruff format --check (settings in ruff.toml).
       ha-validate: true
 
@@ -42,8 +50,8 @@ jobs:
     uses: shreyasajj/ci/.github/workflows/report.yml@latest
     with:
       needs: ${{ toJSON(needs) }}
-      # Turn the 100% standard into a gate once the repository reaches it:
-      # gates: combined=100
+      # The shared standard: unit, component and integration together cover every line.
+      gates: combined=100
 
   version:
     needs: report

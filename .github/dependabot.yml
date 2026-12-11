@@ -1,5 +1,6 @@
-# .github/dependabot.yml: weekly grouped updates of the pip dependencies and of the pinned
-# GitHub Actions (the shreyasajj/ci workflows are used at @latest and need no updates). Every
+# .github/dependabot.yml: weekly grouped updates of the pip dependencies, of the pinned GitHub
+# Actions (the shreyasajj/ci workflows are used at @latest and need no updates) and of the portal
+# image the integration tests run against. Every
 # update is auto-merged once CI passes (workflows/automerge.yml), and the merge is released.
 version: 2
 updates:
@@ -30,6 +31,22 @@ updates:
       default-days: 7
     groups:
       pip:
+        patterns: ["*"]
+    commit-message:
+      prefix: fix(deps)
+
+  # The released portal image in tests/integration/Dockerfile (tag and digest).
+  - package-ecosystem: docker
+    directory: /tests/integration
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+    # Wait a week before proposing a new release; security updates are not delayed.
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
         patterns: ["*"]
     commit-message:
       prefix: fix(deps)

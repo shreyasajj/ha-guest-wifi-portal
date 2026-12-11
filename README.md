@@ -66,6 +66,8 @@ The integration ships its own icon (`custom_components/guest_wifi/brand/`), whic
 |---|---|---|
 | `device_tracker` per person | `device_tracker.guest_portal_person_maya_chen` | `home` / `not_home` from their tracked phone, `unknown` while they have no phone registered. Attributes below |
 | `sensor.guest_wi_fi_guests_home` | | number of people home. Attributes: `names`, `elevated_names`, `guests` (name and `access_level` of everyone home) |
+| `sensor.guest_wi_fi_elevated_people` | | number of people with the `elevated` access level. Attributes: `names`, `home_names` (those of them home) |
+| `sensor.guest_wi_fi_standard_people` | | number of people with the `standard` access level (also anyone an older portal sends without a level). Attributes: `names`, `home_names` |
 | `sensor.guest_wi_fi_unidentified_devices` | | MACs allowed or in session in OPNsense but unknown to the portal |
 | `sensor.guest_wi_fi_pending_approvals` | | open requests. Attributes: `requests`, `auto_approve` (below) |
 
@@ -208,25 +210,48 @@ All of them return the portal's response when called with `return_response`.
 
 ```bash
 python3.14 -m venv .venv && . .venv/bin/activate
-pip install -r requirements-test.txt   # pinned to one HA release
-pytest -q
+pip install -r requirements-test.txt   # pinned with hashes, to one Home Assistant release
 ```
 
-To test against a newer Home Assistant, bump `pytest-homeassistant-custom-component` in `requirements-test.txt`. Each release pins one HA version, and releases for HA 2026.3 and later need Python 3.14, which the workflow already uses.
+The tests come in three levels, one folder each, with shared fixtures in `tests/conftest.py`:
+
+| Level | Folder | What it tests | Run it |
+| --- | --- | --- | --- |
+| unit | `tests/unit/` | Logic that needs no Home Assistant core: the portal client and its error mapping, the SSE parser, the reconnect loop, the entity ID helpers, the sensor values | `pytest tests/unit` |
+| component | `tests/component/` | The whole integration loaded into a real Home Assistant core, with the portal's HTTP API mocked | `pytest tests/component` |
+| integration | `tests/integration/` | The integration's portal client against the real portal image, started in Docker | see below |
+
+`pytest` alone runs all three; the integration level is skipped unless `CI_IMAGE` names a portal image and docker is available. To run it locally:
+
+```bash
+docker build -t guest-wifi-portal:it tests/integration
+CI_IMAGE=guest-wifi-portal:it pytest tests/integration
+docker image rm guest-wifi-portal:it
+```
+
+`tests/integration/Dockerfile` pins the released portal image (`ghcr.io/shreyasajj/guest-wifi-portal`) by version and digest. The tests start it on a random localhost port, check every snapshot key the integration reads, the token rights, the error mapping and the event stream, and remove the container afterwards. Dependabot moves the pin to new portal releases.
+
+Coverage of `custom_components/guest_wifi` across the three levels together must stay at 100% of lines (the CI report enforces it). Locally, unit and component already reach it:
+
+```bash
+pytest tests/unit tests/component --cov=custom_components/guest_wifi --cov-branch --cov-report=term-missing
+```
+
+`requirements-test.txt` is compiled from `requirements-test.in` with `pip-compile --generate-hashes --output-file=requirements-test.txt --strip-extras requirements-test.in` (pip-tools, on Python 3.14). The `.in` file pins `pytest-homeassistant-custom-component`, and each of its releases pins one Home Assistant version (today HA 2026.10.4). Dependabot updates it; to do it by hand, change the pin in `requirements-test.in` and compile again. Releases for HA 2026.3 and later need Python 3.14, which the workflow uses.
 
 ### Repository setup
 
 CI (`.github/workflows/ci.yml`) uses the shared workflows of [shreyasajj/ci](https://github.com/shreyasajj/ci) and runs on every pull request and push to `main`:
 
-- **Tests:** the component tests (the integration in a real Home Assistant core, with the portal's HTTP API mocked), with line and branch coverage of `custom_components/guest_wifi`.
+- **Tests:** the unit, component and integration levels above, each its own job, with line and branch coverage of `custom_components/guest_wifi`. Each test job builds the portal image from `tests/integration/Dockerfile` (with a shared layer cache) and the integration level runs against it.
 - **Hassfest and HACS validation:** Home Assistant's own validator for `manifest.json`, `services.yaml`, `strings.json` and translations, and a check that the repo is installable through HACS.
-- **report / CI passed:** the test and coverage report on the run's summary page. It fails if any of the above failed, and it's the only check `main` requires.
+- **report / CI passed:** the test and coverage report on the run's summary page. It fails if any of the above failed or if the combined line coverage is below 100%, and it's the only check `main` requires.
 
 The repo must be **public**: HACS can't install from private repos, and the HACS validation checks for a description and topics. Repository settings, the ruleset on `main` (a pull request with **report / CI passed** green and up to date, no force-pushes or deleting `main`) and the GitHub App secrets are set up with `scripts/setup_repo.py` from shreyasajj/ci.
 
 **Dependency updates and releases:**
 
-- **Dependabot** (`.github/dependabot.yml`) opens grouped PRs every Monday for the test dependencies and GitHub Actions, after a 7-day cooldown, plus security updates as soon as an advisory is published.
+- **Dependabot** (`.github/dependabot.yml`) opens grouped PRs every Monday for the test dependencies, GitHub Actions and the portal image of the integration tests, after a 7-day cooldown, plus security updates as soon as an advisory is published.
 - **Auto-merge** (`.github/workflows/automerge.yml`) turns on auto-merge for every Dependabot PR, so it merges once **report / CI passed** is green. A PR that fails CI stays open. A new `pytest-homeassistant-custom-component` means a new Home Assistant core to test against, so the integration only merges updates that keep working on the latest HA.
 - **Releases:** every merge to `main` publishes a GitHub release `vX.Y.Z` with `guest_wifi.zip` attached. `hacs.json` has `zip_release` on, so HACS installs that zip, and its `manifest.json` carries the release version. You don't need to edit `version` by hand. The commit messages pick the version: `feat:` raises the minor number, `feat!:` or a `BREAKING CHANGE:` footer the major number, anything else the patch number.
 - **CodeQL fix PRs** (`.github/workflows/codeql-fix-prs.yml`) opens a PR with GitHub's suggested fix for each open CodeQL alert, once a day. Those are never merged automatically.
