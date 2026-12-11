@@ -9,6 +9,9 @@ CONF_NOTIFY = "notify_service"
 
 POLL_INTERVAL_SECONDS = 300
 
+ACCESS_LEVELS = ("standard", "elevated")
+SERVICE_SET_ACCESS_LEVEL = "set_access_level"
+
 ACTION_PREFIX = "GUEST_WIFI"
 ACTIONS = ("APPROVE_NO_SAVE", "APPROVE", "DENY")  # longest first when parsing
 
@@ -26,5 +29,6 @@ EVENT_MAP = {
     "person_revoked": "guest_wifi_person_revoked",
     "person_unblocked": "guest_wifi_person_unblocked",
     "person_removed": "guest_wifi_person_removed",
+    "person_access_changed": "guest_wifi_person_access_changed",
     "device_updated": "guest_wifi_device_updated",
 }

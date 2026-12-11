@@ -18,10 +18,12 @@ Copy `custom_components/guest_wifi` to `/config/custom_components/guest_wifi` an
 
 ## Set up
 
-1. In the [portal](https://github.com/shreyasajj/guest-wifi-portal)'s `.env`, add a token to `API_TOKENS`. Make sure Home Assistant's IP is inside `ADMIN_ALLOWED_NETWORKS`.
+1. In the [portal](https://github.com/shreyasajj/guest-wifi-portal), run `docker compose run --rm portal python -m app.hashtoken`. Put the `sha256:...` line it prints in the portal's `.env` and keep the token for step 2. Make sure Home Assistant's IP is inside `ADMIN_ALLOWED_NETWORKS`.
+   - In `API_TOKENS`: Home Assistant can **read** who is elevated.
+   - In `API_ACCESS_ADMIN_TOKENS`: Home Assistant can also **change** it, with `guest_wifi.set_access_level`.
 2. **Settings > Devices & services > Add integration > Guest Wi‑Fi Portal**.
    - **Portal URL**: the LAN address, e.g. `http://192.168.1.20:8080` or `https://wifi-admin.home.example`. Don't use the guest hostname: `/api` is blocked there.
-   - **API token**: the token from step 1.
+   - **API token**: the token from step 1 (the token itself, not the hash).
 3. Open the integration's **Configure** dialog and set the **notify service** for approvals, e.g. `notify.mobile_app_pixel_8`. Separate several with commas.
 
 ### Notification setup
@@ -40,23 +42,52 @@ Copy `custom_components/guest_wifi` to `/config/custom_components/guest_wifi` an
    - The notification `tag` is the request ID. When the request is resolved anywhere, the integration sends `clear_notification` with that tag.
    - On iOS it's sent as *time-sensitive*, on Android as high priority.
 
+To switch tokens later (for example from a read-only to an access-admin token), open the integration's **⋮ > Reconfigure**. The integration asks the portal what the token may do, at start and whenever the connection comes back, and adds or removes `guest_wifi.set_access_level` to match.
+
 ## Entities
 
 | Entity | Example | State |
 |---|---|---|
-| `device_tracker` per person | `device_tracker.guest_wi_fi_maya_chen` | `home` / `not_home` from their tracked phone. Attributes: `full_name`, `phone`, `phones`, `email`, `tracked_device_mac`, `ip`, `device_count`, `blocked` |
-| `binary_sensor` per device (connectivity) | `binary_sensor.guest_wi_fi_maya_chen_work_laptop` | `on` when online. Attributes: `mac`, `type`, `nickname`, `person_name`, `current_ip`, `first_seen`, `last_seen`, `device_id` |
-| `sensor.guest_wi_fi_guests_home` | | number of people home (`names` attribute) |
+| `device_tracker` per person | `device_tracker.guest_portal_person_maya_chen` | `home` / `not_home` from their tracked phone, `unknown` while they have no phone registered. Attributes below |
+| `sensor.guest_wi_fi_guests_home` | | number of people home. Attributes: `names`, `elevated_names`, `guests` (name and `access_level` of everyone home) |
 | `sensor.guest_wi_fi_unidentified_devices` | | MACs allowed or in session in OPNsense but unknown to the portal |
 | `sensor.guest_wi_fi_pending_approvals` | | open requests (`requests` attribute with IDs) |
 
-New people and devices get entities automatically. When a device is revoked, its entity is removed. When a person has no devices left (for example, you deleted their MACs in OPNsense), the portal removes them and their `device_tracker` is removed too. If they sign in again, it comes back.
+Every sensor also has `live_updates` (the event stream is connected) and `can_change_access` (the token may change access levels).
+
+### One entity per person
+
+Each person is a Home Assistant device of their own ("Guest Portal – Maya Chen") with one entity, `device_tracker.guest_portal_person_<name>`. The entity is tied to the contact, not the name: renaming the contact in Nextcloud keeps the entity and its history, and two people with the same name get `_2`. Its attributes:
+
+```yaml
+person_uid: 6f1c...
+full_name: Maya Chen
+access_level: elevated        # standard | elevated
+elevated: true
+phone: "+14155550142"
+email: maya@example.com
+tracked_device:               # the phone that decides home / not_home; null without one
+  { label: Phone, type: phone, mac: "aa:bb:cc:00:00:01", ip: 10.0.20.5, online: true, last_seen: ..., device_id: 1 }
+other_devices:                # everything else they registered
+  - { label: Work laptop, type: other, mac: "aa:bb:cc:00:00:02", ip: null, online: false, last_seen: ..., device_id: 2 }
+device_count: 2
+blocked: false
+home_changed_at: ...
+```
+
+A person without a tracked phone shows `unknown`, not `unavailable`: Home Assistant drops every attribute of an unavailable entity, and the access level should stay readable.
+
+There is no entity per device any more. To react to one device, use the `guest_wifi_device_online` / `guest_wifi_device_offline` events (they carry the MAC) or a template on `other_devices`.
+
+New people get their entity automatically. When a person has no devices left (for example, you deleted their MACs in OPNsense), the portal removes them, and their entity and device are removed too. If they sign in again, they come back.
+
+**Upgrading from 0.1:** the `binary_sensor` entities are deleted and the person trackers are renamed from `device_tracker.guest_wi_fi_<name>` to `device_tracker.guest_portal_person_<name>`, once, on the first start. Update dashboards and automations that used the old IDs. Home Assistant 2026.10 or newer is needed.
 
 Tip: add a person's tracker to a Home Assistant **Person** together with the UniFi Network tracker for their phone, for faster "left home" detection.
 
 ## Events
 
-`guest_wifi_new_device`, `guest_wifi_unidentified_device`, `guest_wifi_approval_requested`, `guest_wifi_approval_resolved`, `guest_wifi_person_home`, `guest_wifi_person_away`, `guest_wifi_device_online`, `guest_wifi_device_offline`, `guest_wifi_device_revoked`, `guest_wifi_person_revoked`, `guest_wifi_person_unblocked`, `guest_wifi_person_removed`, `guest_wifi_device_updated`
+`guest_wifi_new_device`, `guest_wifi_unidentified_device`, `guest_wifi_approval_requested`, `guest_wifi_approval_resolved`, `guest_wifi_person_home`, `guest_wifi_person_away`, `guest_wifi_device_online`, `guest_wifi_device_offline`, `guest_wifi_device_revoked`, `guest_wifi_person_revoked`, `guest_wifi_person_unblocked`, `guest_wifi_person_removed`, `guest_wifi_person_access_changed`, `guest_wifi_device_updated`
 
 ## Services
 
@@ -66,6 +97,17 @@ Tip: add a person's tracker to a Home Assistant **Person** together with the Uni
 | `guest_wifi.deny_request` | `request_id` |
 | `guest_wifi.revoke_device` | `device_id` or `mac` |
 | `guest_wifi.revoke_person` | `person_uid` (revokes all devices and blocks future sign-ins) |
+| `guest_wifi.set_access_level` | target: person trackers (or their devices), or `person_uid`; `access_level`: `standard` or `elevated`. **Only exists with an access-admin token** |
+
+```yaml
+action: guest_wifi.set_access_level
+target:
+  entity_id: device_tracker.guest_portal_person_maya_chen
+data:
+  access_level: elevated
+```
+
+The change applies to all of the person's devices at their next request and is written to the portal's audit log.
 
 All of them return the portal's response when called with `return_response`.
 
@@ -112,7 +154,7 @@ All of them return the portal's response when called with `return_response`.
 
 ```bash
 python3.14 -m venv .venv && . .venv/bin/activate
-pip install -r requirements-test.txt   # pinned to HA 2026.2.3
+pip install -r requirements-test.txt   # pinned to one HA release
 pytest -q
 ```
 

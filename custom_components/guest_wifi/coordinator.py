@@ -1,4 +1,5 @@
 """Coordinator: SSE push for real-time updates, 5-minute polling as a fallback."""
+
 from __future__ import annotations
 
 import asyncio
@@ -21,13 +22,18 @@ _LOGGER = logging.getLogger(__name__)
 class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, client: PortalClient) -> None:
         super().__init__(
-            hass, _LOGGER, name=DOMAIN, config_entry=entry,
+            hass,
+            _LOGGER,
+            name=DOMAIN,
+            config_entry=entry,
             update_interval=timedelta(seconds=POLL_INTERVAL_SECONDS),
             request_refresh_debouncer=Debouncer(hass, _LOGGER, cooldown=1.0, immediate=False),
         )
         self.client = client
         self.entry = entry
         self.connected = False
+        # True when the token is an access-admin token: only then is guest_wifi.set_access_level offered.
+        self.can_change_access = False
         self._stream_task: asyncio.Task | None = None
         self._notified: set[str] = set()
         self._unsub_action = None
@@ -47,7 +53,8 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # --------------------------------------------------------------- push
     def start(self) -> None:
         self._stream_task = self.entry.async_create_background_task(
-            self.hass, run_event_stream(self.client, self._on_event, self._on_connected), f"{DOMAIN}_events")
+            self.hass, run_event_stream(self.client, self._on_event, self._on_connected), f"{DOMAIN}_events"
+        )
         self._unsub_action = self.hass.bus.async_listen("mobile_app_notification_action", self._on_action)
 
     async def stop(self) -> None:
@@ -61,7 +68,17 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.connected = connected
             _LOGGER.info("Guest Wi-Fi live updates %s", "connected" if connected else "disconnected")
             if connected:
+                await self._recheck_token()
                 await self.async_request_refresh()
+
+    async def _recheck_token(self) -> None:
+        """The portal came back, maybe restarted with other tokens: reload if what ours may do changed."""
+        try:
+            allowed = await self.client.can_change_access()
+        except PortalError:
+            return
+        if allowed != self.can_change_access:
+            self.hass.config_entries.async_schedule_reload(self.entry.entry_id)
 
     async def _on_event(self, event: dict) -> None:
         etype, data = event.get("type"), event.get("data", {})
@@ -109,8 +126,9 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         }
         for domain, service in targets:
             try:
-                await self.hass.services.async_call(domain, service, {
-                    "title": "Guest Wi-Fi approval", "message": message, "data": data}, blocking=False)
+                await self.hass.services.async_call(
+                    domain, service, {"title": "Guest Wi-Fi approval", "message": message, "data": data}, blocking=False
+                )
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.warning("notify %s.%s failed: %s", domain, service, exc)
 
@@ -120,8 +138,9 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._notified.discard(rid)
         for domain, service in self._notify_targets():
             try:
-                await self.hass.services.async_call(domain, service, {
-                    "message": "clear_notification", "data": {"tag": rid}}, blocking=False)
+                await self.hass.services.async_call(
+                    domain, service, {"message": "clear_notification", "data": {"tag": rid}}, blocking=False
+                )
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.debug("clear notification failed: %s", exc)
 
@@ -146,8 +165,12 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 res = await self.client.approve(rid, save_birthday=(verb == "APPROVE"))
                 if res.get("error") or res.get("note"):
                     for domain, service in self._notify_targets():
-                        await self.hass.services.async_call(domain, service, {
-                            "title": "Guest Wi-Fi", "message": res.get("error") or res.get("note")}, blocking=False)
+                        await self.hass.services.async_call(
+                            domain,
+                            service,
+                            {"title": "Guest Wi-Fi", "message": res.get("error") or res.get("note")},
+                            blocking=False,
+                        )
         except PortalConflict:
             _LOGGER.info("approval %s was already resolved", rid)
         except PortalError as exc:

@@ -1,4 +1,5 @@
 """Count sensors: guests home, unidentified devices, pending approvals."""
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -18,26 +19,54 @@ class CountDescription(SensorEntityDescription):
     attrs: Callable[[dict], dict]
 
 
+def _home(data: dict) -> list[dict]:
+    return sorted((p for p in data.get("people", []) if p.get("home")), key=lambda p: p["name"])
+
+
 SENSORS = (
     CountDescription(
-        key="guests_home", name="Guests home", icon="mdi:account-group", state_class=SensorStateClass.MEASUREMENT,
+        key="guests_home",
+        name="Guests home",
+        icon="mdi:account-group",
+        state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement="guests",
         value=lambda d: d["status"]["guests_home"],
-        attrs=lambda d: {"names": d["status"]["guests_home_names"]},
+        attrs=lambda d: {
+            "names": d["status"]["guests_home_names"],
+            "elevated_names": sorted(p["name"] for p in _home(d) if p.get("access_level") == "elevated"),
+            "guests": [{"name": p["name"], "access_level": p.get("access_level", "standard")} for p in _home(d)],
+        },
     ),
     CountDescription(
-        key="unidentified", name="Unidentified devices", icon="mdi:help-network", state_class=SensorStateClass.MEASUREMENT,
+        key="unidentified",
+        name="Unidentified devices",
+        icon="mdi:help-network",
+        state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement="devices",
         value=lambda d: len(d.get("unidentified", [])),
-        attrs=lambda d: {"devices": [{"mac": u["mac"], "ip": u["ip"], "sources": u["sources"]} for u in d.get("unidentified", [])]},
+        attrs=lambda d: {
+            "devices": [{"mac": u["mac"], "ip": u["ip"], "sources": u["sources"]} for u in d.get("unidentified", [])]
+        },
     ),
     CountDescription(
-        key="pending_approvals", name="Pending approvals", icon="mdi:account-clock", state_class=SensorStateClass.MEASUREMENT,
+        key="pending_approvals",
+        name="Pending approvals",
+        icon="mdi:account-clock",
+        state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement="requests",
         value=lambda d: len(d.get("approvals", [])),
-        attrs=lambda d: {"requests": [{"request_id": a["request_id"], "contact_name": a["contact_name"],
-                                       "entered_birthday": a["entered_birthday"], "created_at": a["created_at"],
-                                       "contact_uids": a["contact_uids"]} for a in d.get("approvals", [])]},
+        attrs=lambda d: {
+            "requests": [
+                {
+                    "request_id": a["request_id"],
+                    "contact_name": a["contact_name"],
+                    "entered_birthday": a["entered_birthday"],
+                    "created_at": a["created_at"],
+                    "contact_uids": a["contact_uids"],
+                }
+                for a in d.get("approvals", [])
+            ]
+        },
     ),
 )
 
@@ -61,4 +90,10 @@ class CountSensor(GuestWifiEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict:
         d = self.coordinator.data
-        return {**self.entity_description.attrs(d), "live_updates": self.coordinator.connected} if d else {}
+        if not d:
+            return {}
+        return {
+            **self.entity_description.attrs(d),
+            "live_updates": self.coordinator.connected,
+            "can_change_access": self.coordinator.can_change_access,
+        }

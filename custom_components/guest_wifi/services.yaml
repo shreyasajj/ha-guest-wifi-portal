@@ -42,3 +42,22 @@ revoke_person:
       required: true
       selector:
         text:
+
+set_access_level:
+  target:
+    entity:
+      integration: guest_wifi
+      domain: device_tracker
+  fields:
+    access_level:
+      required: true
+      example: elevated
+      selector:
+        select:
+          options:
+            - standard
+            - elevated
+    person_uid:
+      required: false
+      selector:
+        text:

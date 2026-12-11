@@ -1,4 +1,5 @@
 """Small async client for the Guest Wi-Fi portal REST API and its SSE stream."""
+
 from __future__ import annotations
 
 import asyncio
@@ -24,6 +25,14 @@ class PortalConflict(PortalError):
     """Request was already resolved."""
 
 
+class PortalForbidden(PortalError):
+    """The token is valid but may not do this (changing access levels needs an access-admin token)."""
+
+
+class PortalNotFound(PortalError):
+    """No such person, device, request or endpoint."""
+
+
 class PortalClient:
     def __init__(self, session: aiohttp.ClientSession, url: str, token: str, verify_ssl: bool = True) -> None:
         self._session = session
@@ -34,17 +43,25 @@ class PortalClient:
     async def _request(self, method: str, path: str, json_body: dict | None = None) -> Any:
         try:
             async with self._session.request(
-                method, f"{self._url}{path}", headers=self._headers, json=json_body, ssl=self._ssl,
+                method,
+                f"{self._url}{path}",
+                headers=self._headers,
+                json=json_body,
+                ssl=self._ssl,
                 timeout=aiohttp.ClientTimeout(total=20),
             ) as resp:
                 if resp.status == 401:
                     raise PortalAuthError("invalid token")
+                if resp.status == 403:
+                    raise PortalForbidden(await resp.text())
+                if resp.status == 404:
+                    raise PortalNotFound(f"{method} {path}: not found")
                 if resp.status == 409:
                     raise PortalConflict(await resp.text())
                 if resp.status >= 400:
                     raise PortalError(f"{method} {path}: HTTP {resp.status} {await resp.text()}")
                 return await resp.json()
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        except (TimeoutError, aiohttp.ClientError) as exc:
             raise PortalError(str(exc)) from exc
 
     async def status(self) -> dict:
@@ -52,6 +69,16 @@ class PortalClient:
 
     async def snapshot(self) -> dict:
         return await self._request("GET", "/api/snapshot")
+
+    async def can_change_access(self) -> bool:
+        """Whether this token is one of the portal's API_ACCESS_ADMIN_TOKENS. A portal too old to say: no."""
+        try:
+            return bool((await self._request("GET", "/api/token")).get("can_change_access"))
+        except PortalNotFound:
+            return False
+
+    async def set_access_level(self, person_uid: str, access_level: str) -> dict:
+        return await self._request("PUT", f"/api/people/{person_uid}/access", {"access_level": access_level})
 
     async def approve(self, request_id: str, save_birthday: bool = True, contact_uid: str | None = None) -> dict:
         body: dict[str, Any] = {"save_birthday": save_birthday}
@@ -74,7 +101,9 @@ class PortalClient:
         if last_event_id:
             headers["Last-Event-ID"] = last_event_id
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=15, sock_read=60)  # server pings every 15 s
-        async with self._session.get(f"{self._url}/api/events", headers=headers, ssl=self._ssl, timeout=timeout) as resp:
+        async with self._session.get(
+            f"{self._url}/api/events", headers=headers, ssl=self._ssl, timeout=timeout
+        ) as resp:
             if resp.status == 401:
                 raise PortalAuthError("invalid token")
             if resp.status >= 400:
@@ -94,8 +123,9 @@ class PortalClient:
                 # id:/event:/retry:/comments are carried inside the JSON payload or ignored
 
 
-async def run_event_stream(client: PortalClient, on_event: Callable[[dict], Awaitable[None]],
-                           on_connected: Callable[[bool], Awaitable[None]]) -> None:
+async def run_event_stream(
+    client: PortalClient, on_event: Callable[[dict], Awaitable[None]], on_connected: Callable[[bool], Awaitable[None]]
+) -> None:
     """Keep an SSE connection open forever, reconnecting with backoff and replaying missed events."""
     last_id: str | None = None
     delay = 2
