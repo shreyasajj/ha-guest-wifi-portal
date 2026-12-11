@@ -184,6 +184,60 @@ def test_pending_approvals_without_auto_approve(auto_approve):
     assert SENSOR["pending_approvals"].attrs(data) == {"requests": [], "auto_approve": AUTO_APPROVE_OFF}
 
 
+PASSKEY = {
+    "id": "pk-1",
+    "person_uid": "u1",
+    "person_name": "Maya Chen",
+    "credential_name": "Phone",
+    "kind": "first",
+    "status": "pending",
+    "confirm_code": "123456",
+    "created_at": "2026-11-10T10:00:00Z",
+    "expires_at": "2026-11-10T10:10:00Z",
+    "admin_url": "https://admin.test/p/pk-1",
+}
+
+
+def test_pending_passkeys_sensor_lists_only_the_agreed_attributes():
+    sensor = SENSOR["pending_passkeys"]
+    data = {"passkeys": {"pending": [PASSKEY]}}
+    assert sensor.value(data) == 1
+    assert sensor.attrs(data) == {
+        "requests": [
+            {
+                "id": "pk-1",
+                "person_name": "Maya Chen",
+                "credential_name": "Phone",
+                "kind": "first",
+                "created_at": "2026-11-10T10:00:00Z",
+                "expires_at": "2026-11-10T10:10:00Z",
+                "admin_url": "https://admin.test/p/pk-1",
+            }
+        ]
+    }  # no confirm code, no person uid
+
+
+@pytest.mark.parametrize("data", [{}, {"passkeys": None}, {"passkeys": {}}, {"passkeys": {"pending": None}}])
+def test_pending_passkeys_sensor_without_passkeys(data):
+    assert SENSOR["pending_passkeys"].value(data) == 0
+    assert SENSOR["pending_passkeys"].attrs(data) == {"requests": []}
+
+
+def test_passkey_events_are_mapped_and_none_can_decide():
+    passkey_events = {k: v for k, v in EVENT_MAP.items() if "passkey" in k}
+    assert set(passkey_events) == {
+        "passkey_requested",
+        "passkey_approved",
+        "passkey_denied",
+        "passkey_expired",
+        "passkey_cancelled",
+        "passkey_revoked",
+        "passkeys_reset",
+    }
+    assert all(v == f"guest_wifi_{k}" for k, v in passkey_events.items())
+    assert not any("passkey" in action.lower() for action in ACTIONS)
+
+
 def test_list_sensors_count_zero_when_the_portal_leaves_the_list_out():
     assert SENSOR["unidentified"].value({}) == 0 and SENSOR["unidentified"].attrs({}) == {"devices": []}
     assert SENSOR["pending_approvals"].value({}) == 0
