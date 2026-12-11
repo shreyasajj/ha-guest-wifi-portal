@@ -639,19 +639,36 @@ async def test_access_level_sensors(hass: HomeAssistant, aioclient_mock):
     assert elevated.entity_id == "sensor.guest_wi_fi_elevated_people"
     assert standard.entity_id == "sensor.guest_wi_fi_standard_people"
     assert elevated.state == "1" and elevated.attributes["unit_of_measurement"] == "people"
-    assert (elevated.attributes["names"], elevated.attributes["home_names"]) == (["Maya Chen"], ["Maya Chen"])
+    assert (elevated.attributes["names"], elevated.attributes["registered"]) == (["Maya Chen"], 1)
     assert elevated.attributes["icon"] == "mdi:account-star" and elevated.attributes["state_class"] == "measurement"
-    assert standard.state == "1"
-    assert (standard.attributes["names"], standard.attributes["home_names"]) == (["Jordan Lee"], [])
+    # Jordan is standard but not home, so he is registered and not counted.
+    assert standard.state == "0"
+    assert (standard.attributes["names"], standard.attributes["registered_names"]) == ([], ["Jordan Lee"])
     assert standard.attributes["can_change_access"] is False and standard.attributes["live_updates"] is False
 
-    # Jordan is made elevated: the next snapshot moves him over.
+    # Jordan comes home: the standard counter goes up.
     data = copy.deepcopy(SNAPSHOT)
+    data["people"][1]["home"] = True
+    entry.runtime_data.async_set_updated_data(data)
+    await hass.async_block_till_done()
+    assert hass.states.get(standard.entity_id).state == "1"
+    assert hass.states.get(standard.entity_id).attributes["names"] == ["Jordan Lee"]
+
+    # He is made elevated while home: he moves to the other counter.
+    data = copy.deepcopy(data)
     data["people"][1]["access_level"] = "elevated"
     entry.runtime_data.async_set_updated_data(data)
     await hass.async_block_till_done()
     elevated = hass.states.get(elevated.entity_id)
     assert elevated.state == "2" and elevated.attributes["names"] == ["Jordan Lee", "Maya Chen"]
     standard = hass.states.get(standard.entity_id)
-    assert standard.state == "0" and standard.attributes["names"] == []
+    assert standard.state == "0" and standard.attributes["registered"] == 0
+
+    # Maya leaves: the elevated counter goes down, and she stays registered.
+    data = copy.deepcopy(data)
+    data["people"][0]["home"] = False
+    entry.runtime_data.async_set_updated_data(data)
+    await hass.async_block_till_done()
+    elevated = hass.states.get(elevated.entity_id)
+    assert elevated.state == "1" and elevated.attributes["registered"] == 2
     assert await hass.config_entries.async_unload(entry.entry_id)

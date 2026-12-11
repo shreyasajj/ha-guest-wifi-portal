@@ -29,10 +29,17 @@ def _at_level(data: dict, elevated: bool) -> list[dict]:
     return [p for p in data.get("people", []) if (p.get("access_level") == "elevated") is elevated]
 
 
-def _level_attrs(people: list[dict]) -> dict:
+def _home_at_level(data: dict, elevated: bool) -> list[dict]:
+    """People at one access level who are home (their tracked phone is on the guest network)."""
+    return [p for p in _at_level(data, elevated) if p.get("home")]
+
+
+def _level_attrs(data: dict, elevated: bool) -> dict:
+    everyone = _at_level(data, elevated)
     return {
-        "names": sorted(p["name"] for p in people),
-        "home_names": sorted(p["name"] for p in people if p.get("home")),
+        "names": sorted(p["name"] for p in everyone if p.get("home")),
+        "registered": len(everyone),
+        "registered_names": sorted(p["name"] for p in everyone),
     }
 
 
@@ -56,8 +63,8 @@ SENSORS = (
         icon="mdi:account-star",
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement="people",
-        value=lambda d: len(_at_level(d, elevated=True)),
-        attrs=lambda d: _level_attrs(_at_level(d, elevated=True)),
+        value=lambda d: len(_home_at_level(d, elevated=True)),
+        attrs=lambda d: _level_attrs(d, elevated=True),
     ),
     CountDescription(
         key="standard_people",
@@ -65,8 +72,8 @@ SENSORS = (
         icon="mdi:account",
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement="people",
-        value=lambda d: len(_at_level(d, elevated=False)),
-        attrs=lambda d: _level_attrs(_at_level(d, elevated=False)),
+        value=lambda d: len(_home_at_level(d, elevated=False)),
+        attrs=lambda d: _level_attrs(d, elevated=False),
     ),
     CountDescription(
         key="unidentified",
