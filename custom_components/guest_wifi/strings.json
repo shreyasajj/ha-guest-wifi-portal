@@ -32,10 +32,14 @@
   "options": {
     "step": {
       "init": {
-        "title": "Approval notifications",
-        "description": "Which notify service should get actionable approval requests? Separate several with commas. Mobile app services found: {services}",
+        "title": "Notifications",
+        "description": "Which notify service should get actionable approval requests and passkey alerts? Separate several with commas. Mobile app services found: {services}",
         "data": {
-          "notify_service": "Notify service (e.g. notify.mobile_app_pixel_8)"
+          "notify_service": "Notify service (e.g. notify.mobile_app_pixel_8)",
+          "passkey_notifications": "Notify me about new passkey requests"
+        },
+        "data_description": {
+          "passkey_notifications": "The notification only opens the portal's admin page. Passkeys are approved or denied there, never from Home Assistant."
         }
       }
     }

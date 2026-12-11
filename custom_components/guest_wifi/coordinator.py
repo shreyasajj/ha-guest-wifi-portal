@@ -18,10 +18,14 @@ from .const import (
     ACTION_PREFIX,
     ACTIONS,
     CONF_NOTIFY,
+    CONF_PASSKEY_NOTIFY,
     DOMAIN,
     EVENT_MAP,
     KIND_BIRTHDAY,
     KIND_NEW_CONTACT,
+    PASSKEY_KINDS,
+    PASSKEY_RESOLVED_EVENTS,
+    PASSKEY_TAG_PREFIX,
     POLL_INTERVAL_SECONDS,
 )
 
@@ -48,6 +52,8 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Requests we notified about, for actions that arrive before the next snapshot has them.
         self._requests: dict[str, dict] = {}
         self._unsub_action = None
+        # Passkey requests we notified about -> the person they are for (to clear them on a reset).
+        self._passkey_notified: dict[str, str] = {}
 
     # ------------------------------------------------------------ polling
     async def _async_update_data(self) -> dict[str, Any]:
@@ -59,6 +65,8 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for req in data.get("approvals", []):
             if req["request_id"] not in self._notified:
                 await self._notify_request(req)
+        for req in self._pending_passkeys(data):
+            await self._notify_passkey(req)
         return data
 
     # --------------------------------------------------------------- push
@@ -99,7 +107,84 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self._notify_request(data)
         elif etype == "approval_resolved":
             await self._clear_notification(data.get("request_id"))
+        elif etype == "passkey_requested":
+            self._add_pending_passkey(data)
+            await self._notify_passkey(data)
+        elif etype in PASSKEY_RESOLVED_EVENTS:
+            self._drop_passkeys(lambda p: p.get("id") == data.get("id"))
+            await self._clear_passkey(data.get("id"))
+        elif etype == "passkeys_reset":
+            uid = data.get("person_uid")
+            self._drop_passkeys(lambda p: p.get("person_uid") == uid)
+            for pid in [i for i, who in self._passkey_notified.items() if who == uid]:
+                await self._clear_passkey(pid)
         await self.async_request_refresh()
+
+    # ----------------------------------------------------------- passkeys
+    # Passkeys are approved or denied only in the portal's admin page. Nothing here can do either: the
+    # notification opens that page, and the portal API client has no call for it.
+    @staticmethod
+    def _pending_passkeys(data: dict | None) -> list[dict]:
+        """The pending passkey requests of a snapshot. A portal without passkeys has none."""
+        return list(((data or {}).get("passkeys") or {}).get("pending") or [])
+
+    def _add_pending_passkey(self, req: dict) -> None:
+        # A request the snapshot already lists is replaced, not doubled.
+        pending = [p for p in self._pending_passkeys(self.data) if p.get("id") != req.get("id")]
+        self.data = {**(self.data or {}), "passkeys": {"pending": [*pending, req]}}
+        self.async_update_listeners()
+
+    def _drop_passkeys(self, match) -> None:
+        pending = self._pending_passkeys(self.data)
+        kept = [p for p in pending if not match(p)]
+        if len(kept) != len(pending):
+            self.data = {**(self.data or {}), "passkeys": {"pending": kept}}
+            self.async_update_listeners()
+
+    async def _notify_passkey(self, req: dict) -> None:
+        pid = req.get("id")
+        if pid is None or str(pid) in self._passkey_notified:
+            return
+        pid = str(pid)
+        self._passkey_notified[pid] = str(req.get("person_uid") or "")
+        targets = self._notify_targets()
+        if not targets or not self.entry.options.get(CONF_PASSKEY_NOTIFY, True):
+            return
+        who = req.get("person_name") or "Someone"
+        created = dt_util.parse_datetime(req.get("created_at") or "") or dt_util.utcnow()
+        when = dt_util.as_local(created).strftime("%H:%M")
+        kind = PASSKEY_KINDS.get(req.get("kind") or "", "passkey")
+        url = str(req.get("admin_url") or "")
+        if not url.startswith(("https://", "http://")):
+            url = ""  # only a web page can be opened from the notification
+        lines = [
+            f"{who} registered a new passkey and is asking for secure guest access.",
+            f"Passkey: {req.get('credential_name') or 'unnamed'} ({kind}) · {when}",
+            f"Confirmation code: {req.get('confirm_code') or 'none'}",
+            f"Before approving, confirm with {who}, in person or by a call you place yourself, "
+            "that this code matches the one on their screen.",
+            "Tap to open the admin page and decide there." if url else "Open the portal's admin page to decide.",
+        ]
+        data: dict[str, Any] = {
+            "tag": f"{PASSKEY_TAG_PREFIX}{pid}",
+            "group": "guest_wifi",
+            "push": {"interruption-level": "time-sensitive"},
+            "priority": "high",
+            "ttl": 0,
+        }
+        if url:
+            data["actions"] = [{"action": "URI", "title": "Open admin page", "uri": url}]
+            data["url"] = url  # iOS: tapping the notification
+            data["clickAction"] = url  # Android: tapping the notification
+        await self._call_notify(
+            targets, {"title": "Guest Wi-Fi: passkey approval", "message": "\n".join(lines), "data": data}
+        )
+
+    async def _clear_passkey(self, pid: Any) -> None:
+        if pid is None:
+            return
+        self._passkey_notified.pop(str(pid), None)
+        await self._clear_tag(f"{PASSKEY_TAG_PREFIX}{pid}")
 
     # ------------------------------------------------------ notifications
     def _notify_targets(self) -> list[tuple[str, str]]:
@@ -159,11 +244,12 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "priority": "high",
             "ttl": 0,
         }
+        await self._call_notify(targets, {"title": title, "message": message, "data": data})
+
+    async def _call_notify(self, targets: list[tuple[str, str]], payload: dict) -> None:
         for domain, service in targets:
             try:
-                await self.hass.services.async_call(
-                    domain, service, {"title": title, "message": message, "data": data}, blocking=False
-                )
+                await self.hass.services.async_call(domain, service, payload, blocking=False)
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.warning("notify %s.%s failed: %s", domain, service, exc)
 
@@ -172,10 +258,13 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         self._notified.discard(rid)
         self._requests.pop(rid, None)
+        await self._clear_tag(rid)
+
+    async def _clear_tag(self, tag: str) -> None:
         for domain, service in self._notify_targets():
             try:
                 await self.hass.services.async_call(
-                    domain, service, {"message": "clear_notification", "data": {"tag": rid}}, blocking=False
+                    domain, service, {"message": "clear_notification", "data": {"tag": tag}}, blocking=False
                 )
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.debug("clear notification failed: %s", exc)
@@ -191,6 +280,8 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         if verb not in ACTIONS:
             return
+        if "passkey" in action.lower() or rid in self._passkey_notified:
+            return  # passkeys are decided only in the portal's admin page, never from here
         self.hass.async_create_task(self._resolve(verb, rid))
 
     async def _send(self, message: str) -> None:

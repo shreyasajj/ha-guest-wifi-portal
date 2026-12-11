@@ -43,6 +43,14 @@ def _level_attrs(data: dict, elevated: bool) -> dict:
     }
 
 
+PASSKEY_ATTRS = ("id", "person_name", "credential_name", "kind", "created_at", "expires_at", "admin_url")
+
+
+def _pending_passkeys(data: dict) -> list[dict]:
+    """Pending passkey requests. A portal without passkeys has no such key."""
+    return list((data.get("passkeys") or {}).get("pending") or [])
+
+
 SENSORS = (
     CountDescription(
         key="guests_home",
@@ -109,6 +117,15 @@ SENSORS = (
             ],
             "auto_approve": {**AUTO_APPROVE_OFF, **(d.get("auto_approve") or {})},
         },
+    ),
+    CountDescription(
+        key="pending_passkeys",
+        name="Pending passkeys",
+        icon="mdi:key-chain",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement="requests",
+        value=lambda d: len(_pending_passkeys(d)),
+        attrs=lambda d: {"requests": [{key: p.get(key) for key in PASSKEY_ATTRS} for p in _pending_passkeys(d)]},
     ),
 )
 
