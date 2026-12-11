@@ -116,6 +116,9 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _on_event(self, event: dict) -> None:
         etype, data = event.get("type"), event.get("data", {})
+        if str(etype).startswith("passkey"):
+            # The portal keeps the confirmation code to itself; if one ever arrives, it goes no further.
+            data = {k: v for k, v in data.items() if k != "confirm_code"}
         if etype in EVENT_MAP:
             self.hass.bus.async_fire(EVENT_MAP[etype], data)
         if etype == "approval_requested":
@@ -178,10 +181,10 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         lines = [
             f"{who} registered a new passkey and is asking for secure guest access.",
             f"Passkey: {req.get('credential_name') or 'unnamed'} ({kind}) · {when}",
-            f"Confirmation code: {req.get('confirm_code') or 'none'}",
-            f"Before approving, confirm with {who}, in person or by a call you place yourself, "
-            "that this code matches the one on their screen.",
-            "Tap to open the admin page and decide there." if url else "Open the portal's admin page to decide.",
+            "Open the admin page"
+            + (" (tap here)" if url else " of the portal")
+            + f", compare the code shown there with the one on {who}'s screen, and confirm with them over a channel "
+            "you start yourself (in person, or a call to the number in your contacts) before approving.",
         ]
         data: dict[str, Any] = {
             "tag": f"{PASSKEY_TAG_PREFIX}{pid}",
