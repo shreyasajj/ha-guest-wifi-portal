@@ -3,7 +3,7 @@
 Live presence, device and approval data from the self-hosted [guest Wi‑Fi portal](https://github.com/shreyasajj/guest-wifi-portal) (OPNsense captive portal + Nextcloud contacts). It also sends actionable phone notifications so you can let guests in from anywhere.
 
 - **Push-based:** keeps a Server-Sent Events connection to the portal and replays missed events after a reconnect. A full snapshot every 5 minutes is the fallback.
-- **Approvals on your phone:** Approve / Approve without saving / Deny buttons. The notification disappears from every phone as soon as the request is handled anywhere (admin UI, another phone, or expiry).
+- **Approvals on your phone:** Approve / Approve without saving / Deny buttons for a contact without a birthday, Approve and add to contacts / Deny for a phone number that isn't in your contacts. The notification disappears from every phone as soon as the request is handled anywhere (admin UI, another phone, or expiry).
 
 ## Install
 
@@ -38,7 +38,21 @@ Copy `custom_components/guest_wifi` to `/config/custom_components/guest_wifi` an
    > [Approve] [Approve (don't save)] [Deny]
 
    - **Approve** writes the birthday to the contact in Nextcloud. If several contacts matched, it updates the first one, and the portal's audit log flags it so you can check.
-   - Action IDs are `GUEST_WIFI:APPROVE:<request_id>`, `GUEST_WIFI:APPROVE_NO_SAVE:<request_id>` and `GUEST_WIFI:DENY:<request_id>`.
+
+   A guest whose phone number isn't in your contacts types their first and last name instead, and you get:
+
+   > **Guest Wi‑Fi: new person**
+   > Alex Kim (+14155550199) is not in your contacts and wants to join the guest Wi‑Fi.
+   > Entered birthday: 1988‑07‑14 · 14:32
+   > [Approve and add to contacts] [Deny]
+
+   - **Approve and add to contacts** lets them in and adds them, with that phone number and birthday, to your Nextcloud contacts. There is no "don't save" for a new person.
+   - If the portal can't add the contact (for example, Nextcloud is down), the request stays pending: the notification stays on your phone and a second one says the request is still waiting, so you can try again.
+
+   Both kinds:
+
+   - Action IDs are `GUEST_WIFI:APPROVE:<request_id>`, `GUEST_WIFI:APPROVE_NO_SAVE:<request_id>` (birthday requests only) and `GUEST_WIFI:DENY:<request_id>`.
+   - Requests the portal approves by itself while auto-approve is on never notify you. They only fire `guest_wifi_approval_resolved`, with `decided_by: auto_approve`.
    - The notification `tag` is the request ID. When the request is resolved anywhere, the integration sends `clear_notification` with that tag.
    - On iOS it's sent as *time-sensitive*, on Android as high priority.
 
@@ -51,9 +65,29 @@ To switch tokens later (for example from a read-only to an access-admin token), 
 | `device_tracker` per person | `device_tracker.guest_portal_person_maya_chen` | `home` / `not_home` from their tracked phone, `unknown` while they have no phone registered. Attributes below |
 | `sensor.guest_wi_fi_guests_home` | | number of people home. Attributes: `names`, `elevated_names`, `guests` (name and `access_level` of everyone home) |
 | `sensor.guest_wi_fi_unidentified_devices` | | MACs allowed or in session in OPNsense but unknown to the portal |
-| `sensor.guest_wi_fi_pending_approvals` | | open requests (`requests` attribute with IDs) |
+| `sensor.guest_wi_fi_pending_approvals` | | open requests. Attributes: `requests`, `auto_approve` (below) |
 
 Every sensor also has `live_updates` (the event stream is connected) and `can_change_access` (the token may change access levels).
+
+### Pending approvals
+
+```yaml
+requests:
+  - request_id: 3f2a...
+    kind: birthday            # birthday: a contact without a birthday | new_contact: a number not in your contacts
+    contact_name: Sam Rivera  # for new_contact, the name the guest typed
+    contact_uids: [6f1c...]   # empty for new_contact
+    entered_birthday: "1990-02-03"
+    entered_name: null        # "First Last" for new_contact
+    entered_phone: null       # E.164 for new_contact
+    created_at: ...
+auto_approve:                 # the portal's auto-approve switch
+  active: true
+  until: "2026-11-10T22:00:00+00:00"   # UTC, or null
+  kinds: [birthday, new_contact]       # which kinds of request it approves
+```
+
+With an older portal that doesn't send these yet, `kind` is `birthday`, `entered_name` and `entered_phone` are `null`, and `auto_approve` is `{active: false, until: null, kinds: []}`.
 
 ### One entity per person
 
@@ -87,13 +121,15 @@ Tip: add a person's tracker to a Home Assistant **Person** together with the Uni
 
 ## Events
 
-`guest_wifi_new_device`, `guest_wifi_unidentified_device`, `guest_wifi_approval_requested`, `guest_wifi_approval_resolved`, `guest_wifi_person_home`, `guest_wifi_person_away`, `guest_wifi_device_online`, `guest_wifi_device_offline`, `guest_wifi_device_revoked`, `guest_wifi_person_revoked`, `guest_wifi_person_unblocked`, `guest_wifi_person_removed`, `guest_wifi_person_access_changed`, `guest_wifi_device_updated`
+`guest_wifi_new_device`, `guest_wifi_unidentified_device`, `guest_wifi_approval_requested`, `guest_wifi_approval_resolved`, `guest_wifi_person_home`, `guest_wifi_person_away`, `guest_wifi_device_online`, `guest_wifi_device_offline`, `guest_wifi_device_revoked`, `guest_wifi_person_revoked`, `guest_wifi_person_unblocked`, `guest_wifi_person_removed`, `guest_wifi_person_access_changed`, `guest_wifi_device_updated`, `guest_wifi_auto_approve_changed`
+
+`guest_wifi_approval_requested` and `guest_wifi_approval_resolved` carry the request, including `kind`, `entered_name` and `entered_phone`. `decided_by` on `guest_wifi_approval_resolved` is `admin_ui`, `home_assistant` or `auto_approve`. `guest_wifi_auto_approve_changed` carries the same object as the `auto_approve` attribute.
 
 ## Services
 
 | Service | Fields |
 |---|---|
-| `guest_wifi.approve_request` | `request_id`, `save_birthday` (default `true`), `contact_uid` (optional) |
+| `guest_wifi.approve_request` | `request_id`, `save_birthday` (default `true`), `contact_uid` (optional). For a person not in your contacts, approving adds them to the contacts and `save_birthday` is ignored |
 | `guest_wifi.deny_request` | `request_id` |
 | `guest_wifi.revoke_device` | `device_id` or `mac` |
 | `guest_wifi.revoke_person` | `person_uid` (revokes all devices and blocks future sign-ins) |
@@ -138,6 +174,22 @@ All of them return the portal's response when called with `return_response`.
       data:
         request_id: "{{ trigger.event.data.request_id }}"
         save_birthday: false
+
+- alias: Tell me when auto-approve is switched
+  triggers:
+    - trigger: event
+      event_type: guest_wifi_auto_approve_changed
+  actions:
+    - action: notify.mobile_app_pixel_8
+      data:
+        title: Guest Wi‑Fi
+        message: >-
+          {% if trigger.event.data.active %}
+          Auto-approve is on for {{ trigger.event.data.kinds | join(' and ') | replace('_', ' ') }}
+          {%- if trigger.event.data.until %} until {{ as_local(as_datetime(trigger.event.data.until)).strftime('%H:%M') }}{% endif %}.
+          {% else %}
+          Auto-approve is off.
+          {% endif %}
 
 - alias: Warn about unidentified devices
   triggers:

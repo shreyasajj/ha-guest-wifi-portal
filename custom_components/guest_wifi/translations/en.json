@@ -43,7 +43,7 @@
   "services": {
     "approve_request": {
       "name": "Approve request",
-      "description": "Approve a pending guest Wi-Fi approval request.",
+      "description": "Approve a pending guest Wi-Fi approval request. For a person who is not in your contacts, approving adds them to the contacts and save_birthday is ignored.",
       "fields": {
         "request_id": {
           "name": "Request ID",
@@ -51,7 +51,7 @@
         },
         "save_birthday": {
           "name": "Save birthday",
-          "description": "Write the entered birthday to the contact in Nextcloud."
+          "description": "Write the entered birthday to the contact in Nextcloud. Ignored for a person who is not in your contacts: they are always added."
         },
         "contact_uid": {
           "name": "Contact UID",

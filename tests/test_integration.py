@@ -8,6 +8,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events, async_mock_service
 
 from custom_components.guest_wifi.const import DOMAIN
@@ -164,8 +165,10 @@ async def test_config_flow(hass: HomeAssistant, aioclient_mock):
     assert result["result"].minor_version == 2
 
 
-async def _setup(hass, aioclient_mock, notify="notify.mobile_app_phone", admin=False, token_status=200):
-    aioclient_mock.get(f"{URL}/api/snapshot", json=SNAPSHOT)
+async def _setup(
+    hass, aioclient_mock, notify="notify.mobile_app_phone", admin=False, token_status=200, snapshot=SNAPSHOT
+):
+    aioclient_mock.get(f"{URL}/api/snapshot", json=snapshot)
     aioclient_mock.get(f"{URL}/api/events", text=": ping\n\n")
     aioclient_mock.get(f"{URL}/api/token", json={"can_change_access": admin}, status=token_status)
     entry = MockConfigEntry(
@@ -262,8 +265,11 @@ async def test_pending_approval_notifies_and_action_resolves(hass: HomeAssistant
     entry, notify_calls = await _setup(hass, aioclient_mock)
 
     sent = notify_calls[0].data
-    assert "Sam Rivera" in sent["message"] and "1990-02-03" in sent["message"]
+    when = dt_util.as_local(dt_util.parse_datetime("2026-11-10T10:00:00Z")).strftime("%H:%M")
+    assert sent["title"] == "Guest Wi-Fi approval"
+    assert sent["message"] == f"Sam Rivera wants to join the guest Wi-Fi.\nEntered birthday: 1990-02-03 · {when}"
     assert sent["data"]["tag"] == RID
+    assert [a["title"] for a in sent["data"]["actions"]] == ["Approve", "Approve (don't save)", "Deny"]
     assert [a["action"] for a in sent["data"]["actions"]] == [
         f"GUEST_WIFI:APPROVE:{RID}",
         f"GUEST_WIFI:APPROVE_NO_SAVE:{RID}",
@@ -468,4 +474,141 @@ async def test_migration_drops_device_sensors_and_renames_people(hass: HomeAssis
     assert not [e for e in reg.entities.values() if e.domain == "binary_sensor"]
     assert reg.async_get("device_tracker.guest_wi_fi_maya_chen") is None
     assert hass.states.get("device_tracker.guest_portal_person_maya_chen").state == "home"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+# ------------------------------------------------------------ new-contact approvals
+NEW_RID = "new456"
+NEW_CONTACT_REQUEST = {
+    **SNAPSHOT["approvals"][0],
+    "request_id": NEW_RID,
+    "kind": "new_contact",
+    "contact_name": "Alex Kim",
+    "contact_uids": [],
+    "entered_name": "Alex Kim",
+    "entered_phone": "+14155550199",
+    "entered_birthday": "1988-07-14",
+}
+AUTO_APPROVE_ON = {"active": True, "until": "2026-11-10T22:00:00Z", "kinds": ["birthday", "new_contact"]}
+
+
+def _snapshot(*approvals, **extra):
+    return {**SNAPSHOT, "approvals": list(approvals), **extra}
+
+
+def _approve_bodies(aioclient_mock, rid):
+    return [c[2] for c in aioclient_mock.mock_calls if str(c[1]).endswith(f"/approvals/{rid}/approve")]
+
+
+def _cleared(notify_calls, rid):
+    return [c for c in notify_calls if c.data["message"] == "clear_notification" and c.data["data"]["tag"] == rid]
+
+
+async def test_new_contact_notification_has_two_actions(hass: HomeAssistant, aioclient_mock):
+    entry, notify_calls = await _setup(hass, aioclient_mock, snapshot=_snapshot(NEW_CONTACT_REQUEST))
+    sent = notify_calls[0].data
+    when = dt_util.as_local(dt_util.parse_datetime("2026-11-10T10:00:00Z")).strftime("%H:%M")
+    assert sent["title"] == "Guest Wi-Fi: new person"
+    assert sent["message"] == (
+        "Alex Kim (+14155550199) is not in your contacts and wants to join the guest Wi-Fi.\n"
+        f"Entered birthday: 1988-07-14 · {when}"
+    )
+    assert sent["data"]["actions"] == [
+        {"action": f"GUEST_WIFI:APPROVE:{NEW_RID}", "title": "Approve and add to contacts"},
+        {"action": f"GUEST_WIFI:DENY:{NEW_RID}", "title": "Deny", "destructive": True},
+    ]
+    assert sent["data"]["tag"] == NEW_RID and sent["data"]["group"] == "guest_wifi"
+    assert sent["data"]["priority"] == "high"
+    assert sent["data"]["push"] == {"interruption-level": "time-sensitive"}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_new_contact_notification_without_phone(hass: HomeAssistant, aioclient_mock):
+    entry, notify_calls = await _setup(hass, aioclient_mock, snapshot=_snapshot(SNAPSHOT["approvals"][0]))
+    notify_calls.clear()
+    await entry.runtime_data._on_event(
+        {"id": 8, "type": "approval_requested", "data": {**NEW_CONTACT_REQUEST, "entered_phone": None}}
+    )
+    await hass.async_block_till_done()
+    assert notify_calls[0].data["message"].startswith("Alex Kim is not in your contacts and wants to join")
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_new_contact_approve_action(hass: HomeAssistant, aioclient_mock):
+    aioclient_mock.post(f"{URL}/api/approvals/{NEW_RID}/approve", json={"request_id": NEW_RID, "status": "approved"})
+    entry, notify_calls = await _setup(hass, aioclient_mock, snapshot=_snapshot(NEW_CONTACT_REQUEST))
+    hass.bus.async_fire("mobile_app_notification_action", {"action": f"GUEST_WIFI:APPROVE:{NEW_RID}"})
+    await hass.async_block_till_done()
+    assert _approve_bodies(aioclient_mock, NEW_RID) == [{"save_birthday": True}]
+    assert _cleared(notify_calls, NEW_RID)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_new_contact_approve_no_save_is_a_plain_approve(hass: HomeAssistant, aioclient_mock):
+    aioclient_mock.post(f"{URL}/api/approvals/{NEW_RID}/approve", json={"request_id": NEW_RID, "status": "approved"})
+    entry, notify_calls = await _setup(hass, aioclient_mock, snapshot=_snapshot(NEW_CONTACT_REQUEST))
+    # An older notification, or a custom automation, still sends the "don't save" action.
+    hass.bus.async_fire("mobile_app_notification_action", {"action": f"GUEST_WIFI:APPROVE_NO_SAVE:{NEW_RID}"})
+    await hass.async_block_till_done()
+    assert _approve_bodies(aioclient_mock, NEW_RID) == [{"save_birthday": True}]
+    assert _cleared(notify_calls, NEW_RID)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_failed_approve_keeps_notification_and_follows_up(hass: HomeAssistant, aioclient_mock):
+    aioclient_mock.post(f"{URL}/api/approvals/{NEW_RID}/approve", status=502, text="could not add the contact")
+    entry, notify_calls = await _setup(hass, aioclient_mock, snapshot=_snapshot(NEW_CONTACT_REQUEST))
+    notify_calls.clear()
+    hass.bus.async_fire("mobile_app_notification_action", {"action": f"GUEST_WIFI:APPROVE:{NEW_RID}"})
+    await hass.async_block_till_done()
+    assert _approve_bodies(aioclient_mock, NEW_RID) == [{"save_birthday": True}]
+    assert not _cleared(notify_calls, NEW_RID)
+    assert [c.data for c in notify_calls] == [
+        {"title": "Guest Wi-Fi", "message": "Couldn't approve Alex Kim. The request is still waiting."}
+    ]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_approve_service_for_new_contact_always_saves(hass: HomeAssistant, aioclient_mock):
+    aioclient_mock.post(f"{URL}/api/approvals/{NEW_RID}/approve", json={"request_id": NEW_RID, "status": "approved"})
+    entry, _ = await _setup(hass, aioclient_mock, snapshot=_snapshot(NEW_CONTACT_REQUEST))
+    await hass.services.async_call(
+        DOMAIN, "approve_request", {"request_id": NEW_RID, "save_birthday": False}, blocking=True
+    )
+    assert _approve_bodies(aioclient_mock, NEW_RID) == [{"save_birthday": True}]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_pending_sensor_kind_and_auto_approve(hass: HomeAssistant, aioclient_mock):
+    snapshot = _snapshot(SNAPSHOT["approvals"][0], NEW_CONTACT_REQUEST, auto_approve=AUTO_APPROVE_ON)
+    entry, _ = await _setup(hass, aioclient_mock, snapshot=snapshot)
+    pending = _entity(hass, "sensor", "pending_approvals")
+    assert pending.state == "2"
+    old, new = pending.attributes["requests"]
+    assert (old["kind"], old["entered_name"], old["entered_phone"]) == ("birthday", None, None)
+    assert (new["kind"], new["entered_name"], new["entered_phone"]) == ("new_contact", "Alex Kim", "+14155550199")
+    assert new["contact_uids"] == []
+    assert pending.attributes["auto_approve"] == AUTO_APPROVE_ON
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_older_portal_without_new_keys(hass: HomeAssistant, aioclient_mock):
+    """SNAPSHOT has no kind, entered_name, entered_phone or auto_approve, as an older portal sends it."""
+    assert "auto_approve" not in SNAPSHOT and "kind" not in SNAPSHOT["approvals"][0]
+    entry, notify_calls = await _setup(hass, aioclient_mock)
+    assert notify_calls[0].data["title"] == "Guest Wi-Fi approval"
+    assert len(notify_calls[0].data["data"]["actions"]) == 3
+    pending = _entity(hass, "sensor", "pending_approvals")
+    request = pending.attributes["requests"][0]
+    assert (request["kind"], request["entered_name"], request["entered_phone"]) == ("birthday", None, None)
+    assert pending.attributes["auto_approve"] == {"active": False, "until": None, "kinds": []}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_auto_approve_changed_event_is_fired(hass: HomeAssistant, aioclient_mock):
+    entry, _ = await _setup(hass, aioclient_mock)
+    fired = async_capture_events(hass, "guest_wifi_auto_approve_changed")
+    await entry.runtime_data._on_event({"id": 9, "type": "auto_approve_changed", "data": AUTO_APPROVE_ON})
+    await hass.async_block_till_done()
+    assert fired[0].data == AUTO_APPROVE_ON
     assert await hass.config_entries.async_unload(entry.entry_id)

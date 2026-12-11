@@ -15,6 +15,12 @@ SERVICE_SET_ACCESS_LEVEL = "set_access_level"
 ACTION_PREFIX = "GUEST_WIFI"
 ACTIONS = ("APPROVE_NO_SAVE", "APPROVE", "DENY")  # longest first when parsing
 
+# Approval request kinds: a known contact without a birthday, or a phone number not in the contacts.
+KIND_BIRTHDAY = "birthday"
+KIND_NEW_CONTACT = "new_contact"
+
+AUTO_APPROVE_OFF = {"active": False, "until": None, "kinds": []}
+
 # Portal event type -> Home Assistant event name
 EVENT_MAP = {
     "new_device": "guest_wifi_new_device",
@@ -31,4 +37,5 @@ EVENT_MAP = {
     "person_removed": "guest_wifi_person_removed",
     "person_access_changed": "guest_wifi_person_access_changed",
     "device_updated": "guest_wifi_device_updated",
+    "auto_approve_changed": "guest_wifi_auto_approve_changed",
 }
