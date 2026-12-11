@@ -191,7 +191,6 @@ PASSKEY = {
     "credential_name": "Phone",
     "kind": "first",
     "status": "pending",
-    "confirm_code": "123456",
     "created_at": "2026-11-10T10:00:00Z",
     "expires_at": "2026-11-10T10:10:00Z",
     "admin_url": "https://admin.test/p/pk-1",
@@ -214,7 +213,7 @@ def test_pending_passkeys_sensor_lists_only_the_agreed_attributes():
                 "admin_url": "https://admin.test/p/pk-1",
             }
         ]
-    }  # no confirm code, no person uid
+    }  # no person uid
 
 
 @pytest.mark.parametrize("data", [{}, {"passkeys": None}, {"passkeys": {}}, {"passkeys": {"pending": None}}])

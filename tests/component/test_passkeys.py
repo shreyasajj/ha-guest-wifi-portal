@@ -19,7 +19,6 @@ REQUEST = {
     "person_name": "Maya Chen",
     "credential_name": "Maya's iPhone",
     "kind": "additional",
-    "confirm_code": "482913",
     "created_at": "2026-11-10T10:00:00Z",
     "expires_at": "2026-11-10T10:10:00Z",
     "device_hint": "iPhone",
@@ -52,8 +51,9 @@ async def test_request_sends_one_notification_that_opens_the_admin_page(hass: Ho
     assert sent["title"] == "Guest Wi-Fi: passkey approval"
     msg = sent["message"]
     assert "Maya Chen registered a new passkey and is asking for secure guest access." in msg
-    assert "Maya's iPhone (additional passkey)" in msg and "482913" in msg
-    assert "in person or by a call you place yourself" in msg and "matches the one on their screen" in msg
+    assert "Maya's iPhone (additional passkey)" in msg and "482913" not in msg and "code:" not in msg
+    assert "compare the code shown there with the one on Maya Chen's screen" in msg
+    assert "in person, or a call to the number in your contacts" in msg
     assert sent["data"]["actions"] == [{"action": "URI", "title": "Open admin page", "uri": ADMIN_URL}]
     assert sent["data"]["url"] == ADMIN_URL and sent["data"]["clickAction"] == ADMIN_URL
     assert sent["data"]["tag"] == TAG and sent["data"]["group"] == "guest_wifi"
@@ -84,8 +84,20 @@ async def test_without_a_usable_admin_url_there_is_no_action(hass: HomeAssistant
     assert len(notify_calls) == 1
     sent = notify_calls[0].data
     assert "actions" not in sent["data"] and "url" not in sent["data"] and "clickAction" not in sent["data"]
-    assert "Open the portal's admin page to decide." in sent["message"]
+    assert "Open the admin page of the portal, compare the code" in sent["message"]
     assert "(first passkey)" in sent["message"]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_confirm_code_from_the_portal_is_never_passed_on(hass: HomeAssistant, aioclient_mock):
+    entry, notify_calls = await _setup(hass, aioclient_mock, snapshot=_snap())
+    fired = async_capture_events(hass, "guest_wifi_passkey_requested")
+    await _pushed(hass, entry, notify_calls, data={**REQUEST, "confirm_code": "482913"})
+    assert "482913" not in str(notify_calls[0].data)
+    assert "confirm_code" not in fired[0].data and fired[0].data["id"] == PID
+    sensor = _entity(hass, "sensor", "pending_passkeys")
+    assert "482913" not in str(sensor.attributes)
+    assert "confirm_code" not in entry.runtime_data.data["passkeys"]["pending"][0]
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -93,7 +105,7 @@ async def test_sparse_request_still_notifies(hass: HomeAssistant, aioclient_mock
     entry, notify_calls = await _setup(hass, aioclient_mock, snapshot=_snap())
     await _pushed(hass, entry, notify_calls, data={"id": 9})
     msg = notify_calls[0].data["message"]
-    assert msg.startswith("Someone registered a new passkey") and "unnamed (passkey)" in msg and "none" in msg
+    assert msg.startswith("Someone registered a new passkey") and "unnamed (passkey)" in msg
     await _pushed(hass, entry, notify_calls, data={"person_name": "No ID"})  # no id: nothing to notify about
     assert notify_calls == []
     assert await hass.config_entries.async_unload(entry.entry_id)
