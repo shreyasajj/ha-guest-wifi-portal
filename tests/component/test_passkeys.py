@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from pytest_homeassistant_custom_component.common import async_capture_events
+from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events, async_mock_service
 
 from custom_components.guest_wifi.api import PortalClient
 
@@ -376,4 +376,84 @@ async def test_options_flow_has_the_passkey_switch(hass: HomeAssistant, aioclien
     result = await hass.config_entries.options.async_init(entry.entry_id)
     key = next(k for k in result["data_schema"].schema if k == "passkey_notifications")
     assert key.default() is False
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+# ------------------------------------------------------------ the store of notified requests
+def _store_key(entry):
+    return f"guest_wifi_passkeys_{entry.entry_id}"
+
+
+async def test_request_resolved_while_down_is_cleared_at_the_first_snapshot(
+    hass: HomeAssistant, aioclient_mock, hass_storage
+):
+    entry, notify_calls = await _setup(hass, aioclient_mock, snapshot=_snap(LIST_ITEM))
+    assert hass_storage[_store_key(entry)]["data"] == {"notified": {PID: "u1"}}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    # Resolved while Home Assistant was down: the next snapshot no longer lists it.
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{URL}/api/snapshot", json=_snap())
+    aioclient_mock.get(f"{URL}/api/events", text=": ping\n\n")
+    aioclient_mock.get(f"{URL}/api/token", json={"can_change_access": False})
+    notify_calls.clear()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert len(_clears(notify_calls)) == 1
+    assert hass_storage[_store_key(entry)]["data"] == {"notified": {}}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_restart_with_the_request_still_pending_does_not_notify_again(hass: HomeAssistant, aioclient_mock):
+    entry, notify_calls = await _setup(hass, aioclient_mock, snapshot=_snap(LIST_ITEM))
+    assert len(notify_calls) == 1
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    notify_calls.clear()
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert notify_calls == []
+    assert _entity(hass, "sensor", "pending_passkeys").state == "1"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_removing_the_entry_deletes_the_store(hass: HomeAssistant, aioclient_mock, hass_storage):
+    entry, _ = await _setup(hass, aioclient_mock, snapshot=_snap(LIST_ITEM))
+    key = _store_key(entry)
+    assert key in hass_storage
+    assert await hass.config_entries.async_remove(entry.entry_id) is not None
+    await hass.async_block_till_done()
+    assert key not in hass_storage
+
+
+@pytest.mark.parametrize("stored", [None, "junk", {"notified": ["a"]}, {"other": 1}, {"notified": None}])
+async def test_absent_or_damaged_store_is_empty(hass: HomeAssistant, aioclient_mock, hass_storage, stored):
+    entry = MockConfigEntry(
+        domain="guest_wifi",
+        data={"url": URL, "token": "t", "verify_ssl": True},
+        options={"notify_service": "notify.mobile_app_phone"},
+        unique_id=URL,
+        minor_version=2,
+    )
+    if stored is not None:
+        hass_storage[_store_key(entry)] = {"version": 1, "key": _store_key(entry), "data": stored}
+    entry.add_to_hass(hass)
+    async_mock_service(hass, "notify", "mobile_app_phone")
+    aioclient_mock.get(f"{URL}/api/snapshot", json=_snap())
+    aioclient_mock.get(f"{URL}/api/events", text=": ping\n\n")
+    aioclient_mock.get(f"{URL}/api/token", json={"can_change_access": False})
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.runtime_data._passkey_notified == {}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_store_error_is_treated_as_empty(hass: HomeAssistant, aioclient_mock, monkeypatch):
+    from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.helpers.storage import Store
+
+    async def broken(self):
+        raise HomeAssistantError("corrupt")
+
+    monkeypatch.setattr(Store, "async_load", broken)
+    entry, _ = await _setup(hass, aioclient_mock, snapshot=_snap())
+    assert entry.runtime_data._passkey_notified == {}
     assert await hass.config_entries.async_unload(entry.entry_id)
