@@ -3,6 +3,7 @@
 Live presence, device and approval data from the self-hosted [guest Wi‑Fi portal](https://github.com/shreyasajj/guest-wifi-portal) (OPNsense captive portal + Nextcloud contacts). It also sends actionable phone notifications so you can let guests in from anywhere.
 
 - **Push-based:** keeps a Server-Sent Events connection to the portal and replays missed events after a reconnect. A full snapshot every 5 minutes is the fallback.
+- **Passkey alerts:** a notification when a person registers a new passkey, which takes you to the portal's admin page. You approve or deny passkeys there only; Home Assistant can't.
 - **Approvals on your phone:** Approve / Approve without saving / Deny buttons for a contact without a birthday, Approve and add to contacts / Deny for a phone number that isn't in your contacts. The notification disappears from every phone as soon as the request is handled anywhere (admin UI, another phone, or expiry).
 
 ## Install
@@ -56,6 +57,24 @@ Copy `custom_components/guest_wifi` to `/config/custom_components/guest_wifi` an
    - The notification `tag` is the request ID. When the request is resolved anywhere, the integration sends `clear_notification` with that tag.
    - On iOS it's sent as *time-sensitive*, on Android as high priority.
 
+### Passkey notifications
+
+When a person registers a passkey for secure guest access, the portal asks you to approve it, and only in its authenticated admin page. The integration tells you and takes you there. It sends to the same notify service as the approvals, for example:
+
+> **Guest Wi‑Fi: passkey approval**
+> Maya Chen registered a new passkey and is asking for secure guest access.
+> Passkey: Maya's iPhone (additional passkey) · 14:32
+> Confirmation code: 482913
+> Before approving, confirm with Maya Chen, in person or by a call you place yourself, that this code matches the one on their screen.
+> Tap to open the admin page and decide there.
+> [Open admin page]
+
+- There is exactly one action, *Open admin page*, and tapping the notification itself opens the same page. It uses the portal's `admin_url` for the request (the mobile app `URI` action plus `url` / `clickAction`, so it works on iOS and Android). The page must be reachable from your phone, for example over your VPN. If the portal sends no `admin_url`, or one that isn't `http(s)`, there is no action and the message tells you to open the portal's admin page yourself.
+- **There is no approve or deny for passkeys in Home Assistant**: no notification action, no service, no portal call. An action ID made up to look like one is ignored.
+- The notification `tag` is `guest_wifi_passkey_<id>`, so it never collides with an approval. It is cleared on every phone when the request is approved, denied, expired, cancelled or revoked, or when the person's passkeys are reset.
+- Switch these off with **Configure > Notify me about new passkey requests** (on by default). The events and the sensor keep working.
+- Needs a portal that supports passkeys. An older portal just never sends them, and the sensor stays at 0.
+
 To switch tokens later (for example from a read-only to an access-admin token), open the integration's **⋮ > Reconfigure**. The integration asks the portal what the token may do, at start and whenever the connection comes back, and adds or removes `guest_wifi.set_access_level` to match.
 
 The integration ships its own icon (`custom_components/guest_wifi/brand/`), which Home Assistant shows on the integrations page and the device pages.
@@ -70,6 +89,7 @@ The integration ships its own icon (`custom_components/guest_wifi/brand/`), whic
 | `sensor.guest_wi_fi_standard_people` | | the same for the `standard` access level (also anyone an older portal sends without a level) |
 | `sensor.guest_wi_fi_unidentified_devices` | | MACs allowed or in session in OPNsense but unknown to the portal |
 | `sensor.guest_wi_fi_pending_approvals` | | open requests. Attributes: `requests`, `auto_approve` (below) |
+| `sensor.guest_wi_fi_pending_passkeys` | | passkey requests waiting for your decision in the portal's admin page. Attribute: `requests` (below) |
 
 Every sensor also has `live_updates` (the event stream is connected) and `can_change_access` (the token may change access levels).
 
@@ -92,6 +112,21 @@ auto_approve:                 # the portal's auto-approve switch
 ```
 
 With an older portal that doesn't send these yet, `kind` is `birthday`, `entered_name` and `entered_phone` are `null`, and `auto_approve` is `{active: false, until: null, kinds: []}`.
+
+### Pending passkeys
+
+```yaml
+requests:
+  - id: 7
+    person_name: Maya Chen
+    credential_name: Maya's iPhone
+    kind: additional          # first | additional | replacement
+    created_at: ...
+    expires_at: ...
+    admin_url: https://wifi-admin.home.example/admin/passkeys/7   # "" when the portal doesn't know its address
+```
+
+The confirmation code is deliberately not an attribute. The count follows the events right away and is checked against the portal's snapshot every 5 minutes and after every reconnect.
 
 ### One entity per person
 
@@ -125,9 +160,11 @@ Tip: add a person's tracker to a Home Assistant **Person** together with the Uni
 
 ## Events
 
-`guest_wifi_new_device`, `guest_wifi_unidentified_device`, `guest_wifi_approval_requested`, `guest_wifi_approval_resolved`, `guest_wifi_person_home`, `guest_wifi_person_away`, `guest_wifi_device_online`, `guest_wifi_device_offline`, `guest_wifi_device_revoked`, `guest_wifi_person_revoked`, `guest_wifi_person_unblocked`, `guest_wifi_person_removed`, `guest_wifi_person_access_changed`, `guest_wifi_device_updated`, `guest_wifi_auto_approve_changed`
+`guest_wifi_new_device`, `guest_wifi_unidentified_device`, `guest_wifi_approval_requested`, `guest_wifi_approval_resolved`, `guest_wifi_person_home`, `guest_wifi_person_away`, `guest_wifi_device_online`, `guest_wifi_device_offline`, `guest_wifi_device_revoked`, `guest_wifi_person_revoked`, `guest_wifi_person_unblocked`, `guest_wifi_person_removed`, `guest_wifi_person_access_changed`, `guest_wifi_device_updated`, `guest_wifi_auto_approve_changed`, `guest_wifi_passkey_requested`, `guest_wifi_passkey_approved`, `guest_wifi_passkey_denied`, `guest_wifi_passkey_expired`, `guest_wifi_passkey_cancelled`, `guest_wifi_passkey_revoked`, `guest_wifi_passkeys_reset`, `guest_wifi_app_session_started`, `guest_wifi_app_session_revoked`
 
 `guest_wifi_approval_requested` and `guest_wifi_approval_resolved` carry the request, including `kind`, `entered_name` and `entered_phone`. `decided_by` on `guest_wifi_approval_resolved` is `admin_ui`, `home_assistant` or `auto_approve`. `guest_wifi_auto_approve_changed` carries the same object as the `auto_approve` attribute.
+
+The passkey events carry what the portal sends: `guest_wifi_passkey_requested` has `id`, `person_uid`, `person_name`, `credential_name`, `kind`, `confirm_code`, `created_at`, `expires_at`, `device_hint` and `admin_url`; the five resolving events have `id`, `person_uid`, `person_name`, `credential_name`, `kind`, `status` and `decided_by`; `guest_wifi_passkeys_reset` has `person_uid`, `person_name`, `revoked` and `decided_by`; the app session events have `id`, `app_id`, `person_uid`, `person_name` and `reason`. They are information for automations. Passkeys can only be decided in the portal's admin page, so there is no service for it. Because `guest_wifi_passkey_requested` carries the confirmation code, don't forward it to anything the person might see.
 
 ## Services
 
