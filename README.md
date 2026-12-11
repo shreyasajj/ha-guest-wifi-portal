@@ -70,8 +70,8 @@ When a person registers a passkey for secure guest access, the portal asks you t
 > [Open admin page]
 
 - There is exactly one action, *Open admin page*, and tapping the notification itself opens the same page. It uses the portal's `admin_url` for the request (the mobile app `URI` action plus `url` / `clickAction`, so it works on iOS and Android). The page must be reachable from your phone, for example over your VPN. If the portal sends no `admin_url`, or one that isn't `http(s)`, there is no action and the message tells you to open the portal's admin page yourself.
-- **There is no approve or deny for passkeys in Home Assistant**: no notification action, no service, no portal call. An action ID made up to look like one is ignored.
-- The notification `tag` is `guest_wifi_passkey_<id>`, so it never collides with an approval. It is cleared on every phone when the request is approved, denied, expired, cancelled or revoked, or when the person's passkeys are reset.
+- **There is no approve or deny for passkeys in Home Assistant**: no notification action, no service, no portal call. An action ID made up to look like a passkey decision does nothing, and a Wi-Fi-style one aimed at a passkey ID only reaches the Wi-Fi approval endpoint, which doesn't know that ID.
+- The notification `tag` is `guest_wifi_passkey_<id>`, so it never collides with an approval. It is cleared on every phone, also when the event was missed and a later snapshot no longer lists it, when the request is approved, denied, expired, cancelled or revoked, or when the person's passkeys are reset.
 - Switch these off with **Configure > Notify me about new passkey requests** (on by default). The events and the sensor keep working.
 - Needs a portal that supports passkeys. An older portal just never sends them, and the sensor stays at 0.
 

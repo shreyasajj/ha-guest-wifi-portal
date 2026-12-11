@@ -6,6 +6,7 @@ import asyncio
 import logging
 from datetime import timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, callback
@@ -30,6 +31,16 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _web_url(raw: Any) -> str:
+    """The URL if it is an http(s) address with a host, else "": only a web page may be opened from a notification."""
+    url = str(raw or "").strip()
+    try:
+        parts = urlsplit(url)
+        return url if parts.scheme.lower() in ("http", "https") and parts.hostname else ""
+    except ValueError:
+        return ""
 
 
 class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -65,6 +76,10 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for req in data.get("approvals", []):
             if req["request_id"] not in self._notified:
                 await self._notify_request(req)
+        listed = {str(p["id"]) for p in self._pending_passkeys(data) if p.get("id") is not None}
+        # A passkey request that is no longer pending was resolved while we were not listening.
+        for pid in [i for i in self._passkey_notified if i not in listed]:
+            await self._clear_passkey(pid)
         for req in self._pending_passkeys(data):
             await self._notify_passkey(req)
         return data
@@ -107,16 +122,22 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self._notify_request(data)
         elif etype == "approval_resolved":
             await self._clear_notification(data.get("request_id"))
-        elif etype == "passkey_requested":
+        elif etype == "passkey_requested" and data.get("id") is not None:
             self._add_pending_passkey(data)
             await self._notify_passkey(data)
-        elif etype in PASSKEY_RESOLVED_EVENTS:
-            self._drop_passkeys(lambda p: p.get("id") == data.get("id"))
-            await self._clear_passkey(data.get("id"))
-        elif etype == "passkeys_reset":
-            uid = data.get("person_uid")
+        elif etype in PASSKEY_RESOLVED_EVENTS and data.get("id") is not None:
+            self._drop_passkeys(lambda p: p.get("id") == data["id"])
+            await self._clear_passkey(data["id"])
+        elif etype == "passkeys_reset" and data.get("person_uid"):
+            uid = data["person_uid"]
+            ids = {
+                str(p["id"])
+                for p in self._pending_passkeys(self.data)
+                if p.get("person_uid") == uid and p.get("id") is not None
+            }
+            ids |= {i for i, who in self._passkey_notified.items() if who == uid}
             self._drop_passkeys(lambda p: p.get("person_uid") == uid)
-            for pid in [i for i, who in self._passkey_notified.items() if who == uid]:
+            for pid in sorted(ids):
                 await self._clear_passkey(pid)
         await self.async_request_refresh()
 
@@ -142,10 +163,9 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.async_update_listeners()
 
     async def _notify_passkey(self, req: dict) -> None:
-        pid = req.get("id")
-        if pid is None or str(pid) in self._passkey_notified:
+        pid = str(req["id"]) if req.get("id") is not None else None
+        if pid is None or pid in self._passkey_notified:
             return
-        pid = str(pid)
         self._passkey_notified[pid] = str(req.get("person_uid") or "")
         targets = self._notify_targets()
         if not targets or not self.entry.options.get(CONF_PASSKEY_NOTIFY, True):
@@ -154,9 +174,7 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         created = dt_util.parse_datetime(req.get("created_at") or "") or dt_util.utcnow()
         when = dt_util.as_local(created).strftime("%H:%M")
         kind = PASSKEY_KINDS.get(req.get("kind") or "", "passkey")
-        url = str(req.get("admin_url") or "")
-        if not url.startswith(("https://", "http://")):
-            url = ""  # only a web page can be opened from the notification
+        url = _web_url(req.get("admin_url"))
         lines = [
             f"{who} registered a new passkey and is asking for secure guest access.",
             f"Passkey: {req.get('credential_name') or 'unnamed'} ({kind}) · {when}",
@@ -181,8 +199,6 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     async def _clear_passkey(self, pid: Any) -> None:
-        if pid is None:
-            return
         self._passkey_notified.pop(str(pid), None)
         await self._clear_tag(f"{PASSKEY_TAG_PREFIX}{pid}")
 
@@ -280,8 +296,6 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         if verb not in ACTIONS:
             return
-        if "passkey" in action.lower() or rid in self._passkey_notified:
-            return  # passkeys are decided only in the portal's admin page, never from here
         self.hass.async_create_task(self._resolve(verb, rid))
 
     async def _send(self, message: str) -> None:
