@@ -119,6 +119,21 @@ def test_guests_home_sensor():
     }
 
 
+def test_access_level_sensors():
+    # Ben has no access_level (an older portal): he counts as standard.
+    assert SENSOR["elevated_people"].value(DATA) == 2
+    assert SENSOR["elevated_people"].attrs(DATA) == {"names": ["Ana", "Cy"], "home_names": ["Ana"]}
+    assert SENSOR["standard_people"].value(DATA) == 1
+    assert SENSOR["standard_people"].attrs(DATA) == {"names": ["Ben"], "home_names": ["Ben"]}
+
+
+@pytest.mark.parametrize("data", [{"people": []}, {}])
+def test_access_level_sensors_without_people(data):
+    for key in ("elevated_people", "standard_people"):
+        assert SENSOR[key].value(data) == 0
+        assert SENSOR[key].attrs(data) == {"names": [], "home_names": []}
+
+
 def test_unidentified_sensor():
     unidentified = SENSOR["unidentified"]
     assert unidentified.value(DATA) == 1

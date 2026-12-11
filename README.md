@@ -66,6 +66,8 @@ The integration ships its own icon (`custom_components/guest_wifi/brand/`), whic
 |---|---|---|
 | `device_tracker` per person | `device_tracker.guest_portal_person_maya_chen` | `home` / `not_home` from their tracked phone, `unknown` while they have no phone registered. Attributes below |
 | `sensor.guest_wi_fi_guests_home` | | number of people home. Attributes: `names`, `elevated_names`, `guests` (name and `access_level` of everyone home) |
+| `sensor.guest_wi_fi_elevated_people` | | number of people with the `elevated` access level. Attributes: `names`, `home_names` (those of them home) |
+| `sensor.guest_wi_fi_standard_people` | | number of people with the `standard` access level (also anyone an older portal sends without a level). Attributes: `names`, `home_names` |
 | `sensor.guest_wi_fi_unidentified_devices` | | MACs allowed or in session in OPNsense but unknown to the portal |
 | `sensor.guest_wi_fi_pending_approvals` | | open requests. Attributes: `requests`, `auto_approve` (below) |
 

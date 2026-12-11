@@ -628,3 +628,30 @@ async def test_renamed_contact_renames_the_entity_but_keeps_its_id(hass: HomeAss
     device = dr.async_get(hass).async_get_device_by_identifier((DOMAIN, f"{entry.entry_id}_person_u1"), entry.entry_id)
     assert device.name == "Maya Chen-Rivera"
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_access_level_sensors(hass: HomeAssistant, aioclient_mock):
+    import copy
+
+    entry, _ = await _setup(hass, aioclient_mock)
+    elevated = _entity(hass, "sensor", "elevated_people")
+    standard = _entity(hass, "sensor", "standard_people")
+    assert elevated.entity_id == "sensor.guest_wi_fi_elevated_people"
+    assert standard.entity_id == "sensor.guest_wi_fi_standard_people"
+    assert elevated.state == "1" and elevated.attributes["unit_of_measurement"] == "people"
+    assert (elevated.attributes["names"], elevated.attributes["home_names"]) == (["Maya Chen"], ["Maya Chen"])
+    assert elevated.attributes["icon"] == "mdi:account-star" and elevated.attributes["state_class"] == "measurement"
+    assert standard.state == "1"
+    assert (standard.attributes["names"], standard.attributes["home_names"]) == (["Jordan Lee"], [])
+    assert standard.attributes["can_change_access"] is False and standard.attributes["live_updates"] is False
+
+    # Jordan is made elevated: the next snapshot moves him over.
+    data = copy.deepcopy(SNAPSHOT)
+    data["people"][1]["access_level"] = "elevated"
+    entry.runtime_data.async_set_updated_data(data)
+    await hass.async_block_till_done()
+    elevated = hass.states.get(elevated.entity_id)
+    assert elevated.state == "2" and elevated.attributes["names"] == ["Jordan Lee", "Maya Chen"]
+    standard = hass.states.get(standard.entity_id)
+    assert standard.state == "0" and standard.attributes["names"] == []
+    assert await hass.config_entries.async_unload(entry.entry_id)

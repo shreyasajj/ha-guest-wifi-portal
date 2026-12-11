@@ -1,4 +1,4 @@
-"""Count sensors: guests home, unidentified devices, pending approvals."""
+"""Count sensors: guests home, elevated and standard people, unidentified devices, pending approvals."""
 
 from __future__ import annotations
 
@@ -24,6 +24,18 @@ def _home(data: dict) -> list[dict]:
     return sorted((p for p in data.get("people", []) if p.get("home")), key=lambda p: p["name"])
 
 
+def _at_level(data: dict, elevated: bool) -> list[dict]:
+    """People at one access level. A person without one (an older portal) is standard."""
+    return [p for p in data.get("people", []) if (p.get("access_level") == "elevated") is elevated]
+
+
+def _level_attrs(people: list[dict]) -> dict:
+    return {
+        "names": sorted(p["name"] for p in people),
+        "home_names": sorted(p["name"] for p in people if p.get("home")),
+    }
+
+
 SENSORS = (
     CountDescription(
         key="guests_home",
@@ -37,6 +49,24 @@ SENSORS = (
             "elevated_names": sorted(p["name"] for p in _home(d) if p.get("access_level") == "elevated"),
             "guests": [{"name": p["name"], "access_level": p.get("access_level", "standard")} for p in _home(d)],
         },
+    ),
+    CountDescription(
+        key="elevated_people",
+        name="Elevated people",
+        icon="mdi:account-star",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement="people",
+        value=lambda d: len(_at_level(d, elevated=True)),
+        attrs=lambda d: _level_attrs(_at_level(d, elevated=True)),
+    ),
+    CountDescription(
+        key="standard_people",
+        name="Standard people",
+        icon="mdi:account",
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement="people",
+        value=lambda d: len(_at_level(d, elevated=False)),
+        attrs=lambda d: _level_attrs(_at_level(d, elevated=False)),
     ),
     CountDescription(
         key="unidentified",
