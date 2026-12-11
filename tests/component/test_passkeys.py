@@ -7,7 +7,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import async_capture_events
 
-from .test_home_assistant import SNAPSHOT, URL, _entity, _setup
+from custom_components.guest_wifi.api import PortalClient
+
+from .test_home_assistant import RID, SNAPSHOT, URL, _entity, _setup
 
 PID = "pk-7"
 ADMIN_URL = "https://wifi-admin.home.example/admin/passkeys/pk-7"
@@ -62,7 +64,20 @@ async def test_request_sends_one_notification_that_opens_the_admin_page(hass: Ho
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-@pytest.mark.parametrize("admin_url", ["", None, "javascript:alert(1)", "intent://x#Intent;end"])
+@pytest.mark.parametrize(
+    "admin_url",
+    [
+        "",
+        None,
+        "   ",
+        "javascript:alert(1)",
+        "intent://x#Intent;end",
+        "http://",
+        "https:///path",
+        "http://[bad",
+        "//host/x",
+    ],
+)
 async def test_without_a_usable_admin_url_there_is_no_action(hass: HomeAssistant, aioclient_mock, admin_url):
     entry, notify_calls = await _setup(hass, aioclient_mock, snapshot=_snap())
     await _pushed(hass, entry, notify_calls, data={**REQUEST, "admin_url": admin_url, "kind": "first"})
@@ -181,6 +196,8 @@ async def test_a_new_snapshot_replaces_the_pending_list(hass: HomeAssistant, aio
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
     assert _entity(hass, "sensor", "pending_passkeys").state == "0"
+    assert len(_clears(notify_calls)) == 1  # resolved while we were not listening: the notification goes too
+    assert entry.runtime_data._passkey_notified == {}
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -193,43 +210,132 @@ async def test_snapshot_without_passkeys_is_fine(hass: HomeAssistant, aioclient_
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_admin_url_is_trimmed_and_scheme_is_case_insensitive(hass: HomeAssistant, aioclient_mock):
+    entry, notify_calls = await _setup(hass, aioclient_mock, snapshot=_snap())
+    await _pushed(hass, entry, notify_calls, data={**REQUEST, "admin_url": "  HTTPS://Admin.test/p/1 "})
+    assert notify_calls[0].data["data"]["actions"][0]["uri"] == "HTTPS://Admin.test/p/1"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 @pytest.mark.parametrize(
     "action",
     [
-        f"GUEST_WIFI:APPROVE:{PID}",  # a Wi-Fi action aimed at a passkey request ID
-        f"GUEST_WIFI:APPROVE:{TAG}",
-        f"GUEST_WIFI:APPROVE_NO_SAVE:{TAG}",
-        f"GUEST_WIFI:DENY:{PID}",
         f"GUEST_WIFI:PASSKEY_APPROVE:{PID}",
-        f"GUEST_WIFI:APPROVE:passkey:{PID}",
         f"guest_wifi:passkey:approve:{PID}",
         f"PASSKEY_APPROVE:{PID}",
         f"GUEST_WIFI_PASSKEY:APPROVE:{PID}",
+        "GUEST_WIFI:APPROVE",
         "URI",
     ],
 )
-async def test_no_action_can_approve_or_deny_a_passkey(hass: HomeAssistant, aioclient_mock, action):
+async def test_actions_outside_the_wifi_format_do_nothing(hass: HomeAssistant, aioclient_mock, action):
     entry, notify_calls = await _setup(hass, aioclient_mock, snapshot=_snap())
     await _pushed(hass, entry, notify_calls)
     before = len(aioclient_mock.mock_calls)
     hass.bus.async_fire("mobile_app_notification_action", {"action": action})
     await hass.async_block_till_done()
     assert [c for c in aioclient_mock.mock_calls[before:] if c[0] != "GET"] == []
-    assert not [c for c in aioclient_mock.mock_calls[before:] if "passkey" in str(c[1])]
-    assert len(notify_calls) == 1  # no clear, no follow-up
+    assert len(notify_calls) == 1
     assert _entity(hass, "sensor", "pending_passkeys").state == "1"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("reload", [False, True])
+@pytest.mark.parametrize("verb", ["APPROVE", "APPROVE_NO_SAVE", "DENY"])
+async def test_forged_wifi_action_with_a_passkey_id_only_reaches_the_wifi_endpoint(
+    hass: HomeAssistant, aioclient_mock, verb, reload
+):
+    entry, notify_calls = await _setup(hass, aioclient_mock, snapshot=_snap(LIST_ITEM))
+    if reload:
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+    path = "deny" if verb == "DENY" else "approve"
+    aioclient_mock.post(f"{URL}/api/approvals/{PID}/{path}", status=404)
+    before = len(aioclient_mock.mock_calls)
+    hass.bus.async_fire("mobile_app_notification_action", {"action": f"GUEST_WIFI:{verb}:{PID}"})
+    await hass.async_block_till_done()
+    posts = [(c[0], str(c[1])) for c in aioclient_mock.mock_calls[before:] if c[0] != "GET"]
+    assert posts == [("POST", f"{URL}/api/approvals/{PID}/{path}")]  # the Wi-Fi approval endpoint, which says 404
+    assert "passkey" not in posts[0][1]
+    assert _entity(hass, "sensor", "pending_passkeys").state == "1"  # nothing changed for the passkey
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_wifi_action_works_while_a_passkey_with_the_same_id_is_pending(hass: HomeAssistant, aioclient_mock):
+    same = {**LIST_ITEM, "id": RID}
+    aioclient_mock.post(f"{URL}/api/approvals/{RID}/approve", json={"request_id": RID, "status": "approved"})
+    entry, notify_calls = await _setup(hass, aioclient_mock, snapshot={**SNAPSHOT, "passkeys": {"pending": [same]}})
+    hass.bus.async_fire("mobile_app_notification_action", {"action": f"GUEST_WIFI:APPROVE:{RID}"})
+    await hass.async_block_till_done()
+    assert [c[2] for c in aioclient_mock.mock_calls if str(c[1]).endswith(f"/approvals/{RID}/approve")] == [
+        {"save_birthday": True}
+    ]
+    assert len(_clears(notify_calls, RID)) == 1  # the Wi-Fi notification is cleared
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_the_integration_offers_no_way_to_decide_a_passkey(hass: HomeAssistant, aioclient_mock):
     entry, _ = await _setup(hass, aioclient_mock, admin=True)
-    services = hass.services.async_services_for_domain("guest_wifi")
-    assert not [name for name in services if "passkey" in name]
-    # The Wi-Fi approval services refuse nothing new, but a passkey ID is just an unknown request to the portal.
-    aioclient_mock.post(f"{URL}/api/approvals/{PID}/approve", status=404)
-    with pytest.raises(Exception):  # noqa: B017, PT011
-        await hass.services.async_call("guest_wifi", "approve_request", {"request_id": PID}, blocking=True)
-    assert not [c for c in aioclient_mock.mock_calls if "passkey" in str(c[1])]
+    assert set(hass.services.async_services_for_domain("guest_wifi")) == {
+        "approve_request",
+        "deny_request",
+        "revoke_device",
+        "revoke_person",
+        "set_access_level",
+    }
+    # Every client method that is not a plain read, run against a recording session: none may touch a passkey path.
+    sent: list[tuple[str, str]] = []
+
+    class Recorder(PortalClient):
+        async def _request(self, method, path, json_body=None):
+            sent.append((method, path))
+            return {}
+
+    client = Recorder(None, URL, "t")
+    for name, call in (
+        ("approve", lambda: client.approve("x")),
+        ("deny", lambda: client.deny("x")),
+        ("revoke_device", lambda: client.revoke_device("x")),
+        ("revoke_person", lambda: client.revoke_person("x")),
+        ("set_access_level", lambda: client.set_access_level("x", "standard")),
+    ):
+        await call()
+    assert sent and all(m != "GET" for m, _ in sent) and not [p for _, p in sent if "passkey" in p]
+    public = {n for n in dir(PortalClient) if not n.startswith("_") and callable(getattr(PortalClient, n))}
+    assert public == {
+        "status",
+        "snapshot",
+        "can_change_access",
+        "set_access_level",
+        "approve",
+        "deny",
+        "revoke_device",
+        "revoke_person",
+        "events",
+    }
+    assert not [n for n in public if "passkey" in n]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_events_without_an_id_or_person_change_nothing_but_are_still_fired(hass: HomeAssistant, aioclient_mock):
+    entry, notify_calls = await _setup(hass, aioclient_mock, snapshot=_snap())
+    await _pushed(hass, entry, notify_calls)
+    fired = async_capture_events(hass, "guest_wifi_passkey_denied")
+    reset = async_capture_events(hass, "guest_wifi_passkeys_reset")
+    await _pushed(hass, entry, notify_calls, "passkey_denied", {"person_uid": "u1"})
+    await _pushed(hass, entry, notify_calls, "passkeys_reset", {"revoked": 1})
+    await _pushed(hass, entry, notify_calls, "passkey_requested", {"person_name": "No ID"})
+    assert notify_calls == [] and len(fired) == 1 and len(reset) == 1
+    assert _entity(hass, "sensor", "pending_passkeys").state == "1"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_reset_clears_pending_ids_even_when_not_remembered(hass: HomeAssistant, aioclient_mock):
+    entry, notify_calls = await _setup(hass, aioclient_mock, snapshot=_snap(LIST_ITEM))
+    entry.runtime_data._passkey_notified.clear()  # e.g. after a reload
+    await _pushed(hass, entry, notify_calls, "passkeys_reset", {"person_uid": "u1", "revoked": 1})
+    assert len(_clears(notify_calls)) == 1
+    assert _entity(hass, "sensor", "pending_passkeys").state == "0"
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
