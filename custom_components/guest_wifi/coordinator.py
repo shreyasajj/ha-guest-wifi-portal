@@ -9,8 +9,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers.debounce import Debouncer
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -31,6 +33,11 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def passkey_store(hass: HomeAssistant, entry: ConfigEntry) -> Store:
+    """One small store per config entry: the passkey requests we sent a notification for."""
+    return Store(hass, 1, f"{DOMAIN}_passkeys_{entry.entry_id}")
 
 
 def _web_url(raw: Any) -> str:
@@ -64,7 +71,23 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._requests: dict[str, dict] = {}
         self._unsub_action = None
         # Passkey requests we notified about -> the person they are for (to clear them on a reset).
+        # Kept in a store so a request resolved while Home Assistant is down still gets its notification cleared.
         self._passkey_notified: dict[str, str] = {}
+        self._passkey_store: Store = passkey_store(hass, entry)
+
+    async def async_load_passkeys(self) -> None:
+        """Remember which passkey requests were notified before the last stop. A missing or damaged store is empty."""
+        try:
+            stored = await self._passkey_store.async_load()
+        except HomeAssistantError:
+            stored = None
+        notified = stored.get("notified") if isinstance(stored, dict) else None
+        if isinstance(notified, dict):
+            self._passkey_notified = {str(k): str(v) for k, v in notified.items()}
+
+    async def _remember_passkey(self, pid: str, uid: str) -> None:
+        self._passkey_notified[pid] = uid
+        await self._passkey_store.async_save({"notified": self._passkey_notified})
 
     # ------------------------------------------------------------ polling
     async def _async_update_data(self) -> dict[str, Any]:
@@ -169,7 +192,7 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         pid = str(req["id"]) if req.get("id") is not None else None
         if pid is None or pid in self._passkey_notified:
             return
-        self._passkey_notified[pid] = str(req.get("person_uid") or "")
+        await self._remember_passkey(pid, str(req.get("person_uid") or ""))
         targets = self._notify_targets()
         if not targets or not self.entry.options.get(CONF_PASSKEY_NOTIFY, True):
             return
@@ -202,7 +225,8 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     async def _clear_passkey(self, pid: Any) -> None:
-        self._passkey_notified.pop(str(pid), None)
+        if self._passkey_notified.pop(str(pid), None) is not None:
+            await self._passkey_store.async_save({"notified": self._passkey_notified})
         await self._clear_tag(f"{PASSKEY_TAG_PREFIX}{pid}")
 
     # ------------------------------------------------------ notifications
