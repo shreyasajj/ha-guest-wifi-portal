@@ -61,7 +61,7 @@ async def test_options_flow_sets_the_notify_target_and_reloads(hass: HomeAssista
     )
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.options == {"notify_service": "notify.mobile_app_other_phone"}
+    assert entry.options == {"notify_service": "notify.mobile_app_other_phone", "passkey_notifications": True}
     assert entry.runtime_data is not first  # reloaded with the new target
     assert await hass.config_entries.async_unload(entry.entry_id)
 

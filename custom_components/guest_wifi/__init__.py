@@ -22,7 +22,7 @@ from .const import (
     KIND_NEW_CONTACT,
     SERVICE_SET_ACCESS_LEVEL,
 )
-from .coordinator import GuestWifiCoordinator
+from .coordinator import GuestWifiCoordinator, passkey_store
 from .entity import person_entity_id, person_uid_of
 
 PLATFORMS = [Platform.DEVICE_TRACKER, Platform.SENSOR]
@@ -42,6 +42,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GuestWifiConfigEntry) ->
         coordinator.can_change_access = await client.can_change_access()
     except PortalError:
         pass  # the first refresh below reports an unreachable portal or a rejected token
+    await coordinator.async_load_passkeys()  # before the first snapshot is processed
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
     coordinator.start()
@@ -59,6 +60,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: GuestWifiConfigEntry) -
     if hass.services.has_service(DOMAIN, SERVICE_SET_ACCESS_LEVEL):
         hass.services.async_remove(DOMAIN, SERVICE_SET_ACCESS_LEVEL)
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: GuestWifiConfigEntry) -> None:
+    await passkey_store(hass, entry).async_remove()
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

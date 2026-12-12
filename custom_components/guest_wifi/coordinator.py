@@ -6,10 +6,13 @@ import asyncio
 import logging
 from datetime import timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.debounce import Debouncer
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -18,14 +21,33 @@ from .const import (
     ACTION_PREFIX,
     ACTIONS,
     CONF_NOTIFY,
+    CONF_PASSKEY_NOTIFY,
     DOMAIN,
     EVENT_MAP,
     KIND_BIRTHDAY,
     KIND_NEW_CONTACT,
+    PASSKEY_KINDS,
+    PASSKEY_RESOLVED_EVENTS,
+    PASSKEY_TAG_PREFIX,
     POLL_INTERVAL_SECONDS,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def passkey_store(hass: HomeAssistant, entry: ConfigEntry) -> Store:
+    """One small store per config entry: the passkey requests we sent a notification for."""
+    return Store(hass, 1, f"{DOMAIN}_passkeys_{entry.entry_id}")
+
+
+def _web_url(raw: Any) -> str:
+    """The URL if it is an http(s) address with a host, else "": only a web page may be opened from a notification."""
+    url = str(raw or "").strip()
+    try:
+        parts = urlsplit(url)
+        return url if parts.scheme.lower() in ("http", "https") and parts.hostname else ""
+    except ValueError:
+        return ""
 
 
 class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -48,6 +70,24 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Requests we notified about, for actions that arrive before the next snapshot has them.
         self._requests: dict[str, dict] = {}
         self._unsub_action = None
+        # Passkey requests we notified about -> the person they are for (to clear them on a reset).
+        # Kept in a store so a request resolved while Home Assistant is down still gets its notification cleared.
+        self._passkey_notified: dict[str, str] = {}
+        self._passkey_store: Store = passkey_store(hass, entry)
+
+    async def async_load_passkeys(self) -> None:
+        """Remember which passkey requests were notified before the last stop. A missing or damaged store is empty."""
+        try:
+            stored = await self._passkey_store.async_load()
+        except HomeAssistantError:
+            stored = None
+        notified = stored.get("notified") if isinstance(stored, dict) else None
+        if isinstance(notified, dict):
+            self._passkey_notified = {str(k): str(v) for k, v in notified.items()}
+
+    async def _remember_passkey(self, pid: str, uid: str) -> None:
+        self._passkey_notified[pid] = uid
+        await self._passkey_store.async_save({"notified": self._passkey_notified})
 
     # ------------------------------------------------------------ polling
     async def _async_update_data(self) -> dict[str, Any]:
@@ -59,6 +99,12 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for req in data.get("approvals", []):
             if req["request_id"] not in self._notified:
                 await self._notify_request(req)
+        listed = {str(p["id"]) for p in self._pending_passkeys(data) if p.get("id") is not None}
+        # A passkey request that is no longer pending was resolved while we were not listening.
+        for pid in [i for i in self._passkey_notified if i not in listed]:
+            await self._clear_passkey(pid)
+        for req in self._pending_passkeys(data):
+            await self._notify_passkey(req)
         return data
 
     # --------------------------------------------------------------- push
@@ -93,13 +139,95 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _on_event(self, event: dict) -> None:
         etype, data = event.get("type"), event.get("data", {})
+        if str(etype).startswith("passkey"):
+            # The portal keeps the confirmation code to itself; if one ever arrives, it goes no further.
+            data = {k: v for k, v in data.items() if k != "confirm_code"}
         if etype in EVENT_MAP:
             self.hass.bus.async_fire(EVENT_MAP[etype], data)
         if etype == "approval_requested":
             await self._notify_request(data)
         elif etype == "approval_resolved":
             await self._clear_notification(data.get("request_id"))
+        elif etype == "passkey_requested" and data.get("id") is not None:
+            self._add_pending_passkey(data)
+            await self._notify_passkey(data)
+        elif etype in PASSKEY_RESOLVED_EVENTS and data.get("id") is not None:
+            self._drop_passkeys(lambda p: p.get("id") == data["id"])
+            await self._clear_passkey(data["id"])
+        elif etype == "passkeys_reset" and data.get("person_uid"):
+            uid = data["person_uid"]
+            ids = {
+                str(p["id"])
+                for p in self._pending_passkeys(self.data)
+                if p.get("person_uid") == uid and p.get("id") is not None
+            }
+            ids |= {i for i, who in self._passkey_notified.items() if who == uid}
+            self._drop_passkeys(lambda p: p.get("person_uid") == uid)
+            for pid in sorted(ids):
+                await self._clear_passkey(pid)
         await self.async_request_refresh()
+
+    # ----------------------------------------------------------- passkeys
+    # Passkeys are approved or denied only in the portal's admin page. Nothing here can do either: the
+    # notification opens that page, and the portal API client has no call for it.
+    @staticmethod
+    def _pending_passkeys(data: dict | None) -> list[dict]:
+        """The pending passkey requests of a snapshot. A portal without passkeys has none."""
+        return list(((data or {}).get("passkeys") or {}).get("pending") or [])
+
+    def _add_pending_passkey(self, req: dict) -> None:
+        # A request the snapshot already lists is replaced, not doubled.
+        pending = [p for p in self._pending_passkeys(self.data) if p.get("id") != req.get("id")]
+        self.data = {**(self.data or {}), "passkeys": {"pending": [*pending, req]}}
+        self.async_update_listeners()
+
+    def _drop_passkeys(self, match) -> None:
+        pending = self._pending_passkeys(self.data)
+        kept = [p for p in pending if not match(p)]
+        if len(kept) != len(pending):
+            self.data = {**(self.data or {}), "passkeys": {"pending": kept}}
+            self.async_update_listeners()
+
+    async def _notify_passkey(self, req: dict) -> None:
+        pid = str(req["id"]) if req.get("id") is not None else None
+        if pid is None or pid in self._passkey_notified:
+            return
+        await self._remember_passkey(pid, str(req.get("person_uid") or ""))
+        targets = self._notify_targets()
+        if not targets or not self.entry.options.get(CONF_PASSKEY_NOTIFY, True):
+            return
+        who = req.get("person_name") or "Someone"
+        created = dt_util.parse_datetime(req.get("created_at") or "") or dt_util.utcnow()
+        when = dt_util.as_local(created).strftime("%H:%M")
+        kind = PASSKEY_KINDS.get(req.get("kind") or "", "passkey")
+        url = _web_url(req.get("admin_url"))
+        lines = [
+            f"{who} registered a new passkey and is asking for secure guest access.",
+            f"Passkey: {req.get('credential_name') or 'unnamed'} ({kind}) · {when}",
+            "Open the admin page"
+            + (" (tap here)" if url else " of the portal")
+            + f", compare the code shown there with the one on {who}'s screen, and confirm with them over a channel "
+            "you start yourself (in person, or a call to the number in your contacts) before approving.",
+        ]
+        data: dict[str, Any] = {
+            "tag": f"{PASSKEY_TAG_PREFIX}{pid}",
+            "group": "guest_wifi",
+            "push": {"interruption-level": "time-sensitive"},
+            "priority": "high",
+            "ttl": 0,
+        }
+        if url:
+            data["actions"] = [{"action": "URI", "title": "Open admin page", "uri": url}]
+            data["url"] = url  # iOS: tapping the notification
+            data["clickAction"] = url  # Android: tapping the notification
+        await self._call_notify(
+            targets, {"title": "Guest Wi-Fi: passkey approval", "message": "\n".join(lines), "data": data}
+        )
+
+    async def _clear_passkey(self, pid: Any) -> None:
+        if self._passkey_notified.pop(str(pid), None) is not None:
+            await self._passkey_store.async_save({"notified": self._passkey_notified})
+        await self._clear_tag(f"{PASSKEY_TAG_PREFIX}{pid}")
 
     # ------------------------------------------------------ notifications
     def _notify_targets(self) -> list[tuple[str, str]]:
@@ -159,11 +287,12 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "priority": "high",
             "ttl": 0,
         }
+        await self._call_notify(targets, {"title": title, "message": message, "data": data})
+
+    async def _call_notify(self, targets: list[tuple[str, str]], payload: dict) -> None:
         for domain, service in targets:
             try:
-                await self.hass.services.async_call(
-                    domain, service, {"title": title, "message": message, "data": data}, blocking=False
-                )
+                await self.hass.services.async_call(domain, service, payload, blocking=False)
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.warning("notify %s.%s failed: %s", domain, service, exc)
 
@@ -172,10 +301,13 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         self._notified.discard(rid)
         self._requests.pop(rid, None)
+        await self._clear_tag(rid)
+
+    async def _clear_tag(self, tag: str) -> None:
         for domain, service in self._notify_targets():
             try:
                 await self.hass.services.async_call(
-                    domain, service, {"message": "clear_notification", "data": {"tag": rid}}, blocking=False
+                    domain, service, {"message": "clear_notification", "data": {"tag": tag}}, blocking=False
                 )
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.debug("clear notification failed: %s", exc)

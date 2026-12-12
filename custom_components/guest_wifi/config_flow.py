@@ -10,7 +10,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import PortalAuthError, PortalClient, PortalError
-from .const import CONF_NOTIFY, CONF_TOKEN, CONF_URL, CONF_VERIFY_SSL, DOMAIN
+from .const import CONF_NOTIFY, CONF_PASSKEY_NOTIFY, CONF_TOKEN, CONF_URL, CONF_VERIFY_SSL, DOMAIN
 
 
 class GuestWifiConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -87,7 +87,14 @@ class GuestWifiOptionsFlow(OptionsFlow):
         current = self.config_entry.options.get(CONF_NOTIFY, "")
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema({vol.Optional(CONF_NOTIFY, default=current): str}),
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_NOTIFY, default=current): str,
+                    vol.Optional(
+                        CONF_PASSKEY_NOTIFY, default=self.config_entry.options.get(CONF_PASSKEY_NOTIFY, True)
+                    ): bool,
+                }
+            ),
             description_placeholders={
                 "services": ", ".join(s for s in notify_services if "mobile_app" in s) or "none found"
             },
