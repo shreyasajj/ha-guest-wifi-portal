@@ -257,7 +257,7 @@ async def test_actions_outside_the_wifi_format_do_nothing(hass: HomeAssistant, a
 async def test_forged_wifi_action_with_a_passkey_id_only_reaches_the_wifi_endpoint(
     hass: HomeAssistant, aioclient_mock, verb, reload
 ):
-    entry, notify_calls = await _setup(hass, aioclient_mock, snapshot=_snap(LIST_ITEM))
+    entry, _ = await _setup(hass, aioclient_mock, snapshot=_snap(LIST_ITEM))
     if reload:
         await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done()
