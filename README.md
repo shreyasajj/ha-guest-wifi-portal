@@ -293,8 +293,10 @@ continuously, including before the first eligible arrival after startup/reconnec
 This is in addition to the portal's own away grace period. A brief Wi-Fi dropout
 invalidates an opportunity and cannot immediately create another one. Startup, reload,
 stream loss and failed snapshots discard pending arrivals. Events about unrelated devices
-do not reset away time or invalidate a tracked-phone arrival. Events with ambiguous
-device identifiers invalidate the affected guest’s opportunity. Arrivals cannot be recovered
+do not reset away time or invalidate a tracked-phone arrival. Device events check both the ID and MAC against the snapshot, even if the reported
+owner is missing or incorrect. Conflicting matches invalidate both owners. An
+incomplete event that cannot be tied to any guest clears pending opportunities
+and away baselines. Arrivals cannot be recovered
 from disk. After a failed snapshot, a new successful baseline is required.
 
 ### Actions and responses
@@ -360,8 +362,8 @@ or persistent storage.
 Measured with Python 3.14.7 on macOS using `tracemalloc`. Numbers are incremental
 Python allocations in KiB, reported as retained / peak. The harness measures the
 ledger containers, records, IDs, synthetic identity fields, and consumption sets.
-It excludes portal snapshots, Home Assistant framework overhead, and the event
-loop’s timer machinery. It reuses eight consumer strings across records, as an
+It excludes portal snapshots and their tracked-phone index, Home Assistant
+framework overhead, and the event loop’s timer machinery. It reuses eight consumer strings across records, as an
 installation with eight recurring consumers would. Results vary by Python version
 and workload.
 

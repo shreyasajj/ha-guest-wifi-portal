@@ -230,7 +230,7 @@ def test_rejects_malformed_phone_authorization(field, value):
 
 def test_other_device_change_does_not_reset_away_duration():
     ledger = seed()
-    ledger.invalidate_device({"person_uid": "u1", "device_id": 92, "mac": "laptop"})
+    ledger.invalidate_device({"person_uid": "u1", "device_id": 92, "mac": "aa:bb:cc:00:00:92"})
     assert len(arrive(ledger)[0]) == 1
 
 
@@ -270,3 +270,57 @@ def test_cleanup_keeps_newer_arrival_and_consumption():
     assert ledger.records == {new.arrival_id: new}
     assert ledger._record_ids == {new.person_uid: new.arrival_id}
     assert new.consumed == {"front_door"}
+
+
+@pytest.mark.parametrize(
+    ("payload", "invalidated"),
+    [
+        ({"person_uid": "u1", "device_id": 1, "mac": "aa:bb:cc:00:00:01"}, {"u1"}),
+        ({"device_id": 1, "mac": "AA:BB:CC:00:00:01"}, {"u1"}),
+        ({"person_uid": "missing", "device_id": 1, "mac": "aa:bb:cc:00:00:01"}, {"u1"}),
+        ({"person_uid": "u2", "device_id": 1, "mac": "aa:bb:cc:00:00:01"}, {"u1"}),
+        ({"person_uid": "u2", "device_id": 1, "mac": "aa:bb:cc:00:00:02"}, {"u1", "u2"}),
+        ({"person_uid": "u1", "device_id": 7, "mac": "aa:bb:cc:00:00:07"}, set()),
+        ({"person_uid": [], "device_id": 7, "mac": "aa:bb:cc:00:00:01"}, {"u1"}),
+        ({"person_uid": {}, "device_id": 1, "mac": []}, {"u1"}),
+        ({"person_uid": "u2", "device_id": True, "mac": "invalid"}, {"u2"}),
+        ({"person_uid": "missing", "device_id": [], "mac": "invalid"}, {"u1", "u2"}),
+        ({}, {"u1", "u2"}),
+    ],
+)
+def test_device_invalidation_resolves_owners_independently(payload, invalidated):
+    people = [person("u1"), person("u2")]
+    for number, guest in enumerate(people, 1):
+        mac = f"aa:bb:cc:00:00:0{number}"
+        guest.update(tracked_device_id=number, tracked_device_mac=mac)
+        guest["devices"][0].update(device_id=number, mac=mac)
+
+    ledger = seed(*people)
+    ledger.invalidate_device(payload)
+    assert ledger.away_since.keys() == {"u1", "u2"} - invalidated
+
+    ledger = seed(*people)
+    now = START + timedelta(seconds=301)
+    people = deepcopy(people)
+    for guest in people:
+        guest.update(home=True, home_changed_at=now.isoformat())
+        guest["devices"][0]["online"] = True
+        ledger.proof(
+            {
+                "at": now.isoformat(),
+                "data": {"person_uid": guest["person_uid"], "home": True, "device_mac": guest["tracked_device_mac"]},
+            },
+            now,
+        )
+    assert len(ledger.reconcile({"people": people}, now)) == 2
+    ledger.invalidate_device(payload)
+    assert {record.person_uid for record in ledger.records.values()} == {"u1", "u2"} - invalidated
+
+
+def test_phone_index_follows_snapshot_replacement_and_removal():
+    ledger = seed()
+    ledger.reconcile({"people": [person("u2")]}, START)
+    ledger.invalidate_device({"person_uid": "u1", "device_id": 1, "mac": "aa:bb:cc:ff:ff:ff"})
+    assert not ledger.away_since
+    ledger.reconcile({"people": []}, START)
+    assert not ledger._phone_owners

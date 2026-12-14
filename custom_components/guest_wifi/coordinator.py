@@ -133,6 +133,8 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if etype == "person_home":
             self.arrivals.proof(event, dt_util.utcnow())
         elif etype in {"device_updated", "device_revoked", "device_offline"}:
+            if not isinstance(data, dict):
+                data = {}
             self.arrivals.invalidate_device(data)
         elif etype in {
             "person_away",

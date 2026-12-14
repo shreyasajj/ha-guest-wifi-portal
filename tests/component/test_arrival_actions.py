@@ -372,3 +372,11 @@ async def test_detection_cleanup_keeps_newer_consumed_detection(hass, aioclient_
     assert first not in store.records
     assert store.records[second][2] == {CONSUMER}
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("data", [None, [], {"person_uid": "unknown", "device_id": 1, "mac": None}])
+async def test_malformed_sse_device_event_invalidates_without_throwing(hass, aioclient_mock, freezer, data):
+    entry, _, _, _, _ = await setup_arrival(hass, aioclient_mock, freezer)
+    await entry.runtime_data._on_event({"type": "device_offline", "data": data})
+    assert not (await call(hass, "get_pending_arrivals"))["arrivals"]
+    assert await hass.config_entries.async_unload(entry.entry_id)
