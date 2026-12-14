@@ -12,11 +12,14 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.debounce import Debouncer
+from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .api import PortalClient, PortalConflict, PortalError, run_event_stream
+from .arrival_actions import publish_arrival
+from .arrivals import RETENTION, ArrivalLedger
 from .const import (
     ACTION_PREFIX,
     ACTIONS,
@@ -70,6 +73,7 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Requests we notified about, for actions that arrive before the next snapshot has them.
         self._requests: dict[str, dict] = {}
         self._unsub_action = None
+        self.arrivals = ArrivalLedger(entry.options.get("minimum_away_seconds", 300))
         # Passkey requests we notified about -> the person they are for (to clear them on a reset).
         # Kept in a store so a request resolved while Home Assistant is down still gets its notification cleared.
         self._passkey_notified: dict[str, str] = {}
@@ -94,6 +98,7 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         try:
             data = await self.client.snapshot()
         except PortalError as exc:
+            self.arrivals.connection(self.connected, dt_util.utcnow())
             raise UpdateFailed(str(exc)) from exc
         # Catch up on approvals we never notified about (e.g. HA was restarting).
         for req in data.get("approvals", []):
@@ -105,7 +110,37 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self._clear_passkey(pid)
         for req in self._pending_passkeys(data):
             await self._notify_passkey(req)
+        self._process_arrivals(data)
         return data
+
+    def _process_arrivals(self, data: dict) -> None:
+        """Reuse each existing snapshot; never request a separate presence poll."""
+        now = dt_util.utcnow()
+        for arrival in self.arrivals.reconcile(data, now):
+            # Coordinator and tracker states must be published before the event.
+            self.hass.loop.call_soon(publish_arrival, self, arrival)
+        self._schedule_arrival_expiry()
+
+    def _schedule_arrival_expiry(self) -> None:
+        ledger = self.arrivals
+        at = min((r.at for r in ledger.records.values()), default=None)
+        deadline = at + timedelta(seconds=RETENTION) if at is not None else None
+        if deadline == ledger.expiry_at:
+            return
+        if ledger.expiry_cancel:
+            ledger.expiry_cancel()
+            ledger.expiry_cancel = None
+        ledger.expiry_at = deadline
+        if deadline is not None:
+
+            @callback
+            def expire(_deadline):
+                ledger.expiry_at = None
+                ledger.expiry_cancel = None
+                ledger.cleanup(dt_util.utcnow())
+                self._schedule_arrival_expiry()
+
+            ledger.expiry_cancel = async_track_point_in_utc_time(self.hass, expire, deadline)
 
     # --------------------------------------------------------------- push
     def start(self) -> None:
@@ -115,6 +150,7 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._unsub_action = self.hass.bus.async_listen("mobile_app_notification_action", self._on_action)
 
     async def stop(self) -> None:
+        self.arrivals.connection(False, dt_util.utcnow())
         if self._unsub_action:
             self._unsub_action()
         if self._stream_task:
@@ -123,6 +159,7 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _on_connected(self, connected: bool) -> None:
         if connected != self.connected:
             self.connected = connected
+            self.arrivals.connection(connected, dt_util.utcnow())
             _LOGGER.info("Guest Wi-Fi live updates %s", "connected" if connected else "disconnected")
             if connected:
                 await self._recheck_token()
@@ -142,6 +179,22 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if str(etype).startswith("passkey"):
             # The portal keeps the confirmation code to itself; if one ever arrives, it goes no further.
             data = {k: v for k, v in data.items() if k != "confirm_code"}
+        if etype == "person_home":
+            self.arrivals.proof(event, dt_util.utcnow())
+        elif etype in {"device_updated", "device_revoked", "device_offline"}:
+            if not isinstance(data, dict):
+                data = {}
+            self.arrivals.invalidate_device(data)
+        elif etype in {
+            "person_away",
+            "person_revoked",
+            "person_unblocked",
+            "person_removed",
+            "person_access_changed",
+        }:
+            uid = data.get("person_uid")
+            if uid:
+                self.arrivals.invalidate(uid)
         if etype in EVENT_MAP:
             self.hass.bus.async_fire(EVENT_MAP[etype], data)
         if etype == "approval_requested":

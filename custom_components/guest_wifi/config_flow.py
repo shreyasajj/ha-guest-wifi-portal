@@ -93,6 +93,9 @@ class GuestWifiOptionsFlow(OptionsFlow):
                     vol.Optional(
                         CONF_PASSKEY_NOTIFY, default=self.config_entry.options.get(CONF_PASSKEY_NOTIFY, True)
                     ): bool,
+                    vol.Optional(
+                        "minimum_away_seconds", default=self.config_entry.options.get("minimum_away_seconds", 300)
+                    ): vol.All(vol.Coerce(int), vol.Range(min=0, max=86400)),
                 }
             ),
             description_placeholders={

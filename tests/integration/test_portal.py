@@ -47,9 +47,10 @@ PERSON_KEYS = {
     "home",
     "home_changed_at",
     "tracked_device_mac",
+    "tracked_device_id",
     "devices",
 }
-DEVICE_KEYS_READ = {*DEVICE_KEYS, "revoked"}
+DEVICE_KEYS_READ = {*DEVICE_KEYS, "revoked", "blocked", "person_uid"}
 UNIDENTIFIED_KEYS = {"mac", "ip", "sources"}
 APPROVAL_KEYS = {
     "request_id",

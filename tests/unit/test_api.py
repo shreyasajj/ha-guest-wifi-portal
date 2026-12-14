@@ -241,11 +241,13 @@ class FakeClient:
         self.connections = list(connections)
         self.last_ids: list[str | None] = []
 
-    async def events(self, last_event_id):
+    async def events(self, last_event_id, on_open=None):
         self.last_ids.append(last_event_id)
         step = self.connections.pop(0)
         if isinstance(step, BaseException):
             raise step
+        if on_open:
+            await on_open()
         for event in step:
             yield event
 
@@ -298,10 +300,10 @@ async def test_stream_reconnects_with_backoff_and_replays_from_the_last_id(sleep
     rec = Recorder()
     sleeps.allow(4)
     await run_event_stream(client, rec.on_event, rec.on_connected)  # returns: the token was rejected
-    assert sleeps == [2, 4, 2, 4]  # back to 2 s once a connection delivered an event
+    assert sleeps == [2, 4, 2, 2]  # back to 2 s once HTTP connects, including a quiet stream
     assert client.last_ids == [None, None, None, "6", "6"]
     assert [e["type"] for e in rec.events] == ["a", "no id", "b"]
-    assert rec.connected == [False, False, True, False, False, False]
+    assert rec.connected == [False, False, True, False, True, False, False]
 
 
 async def test_stream_backoff_is_capped_at_a_minute(sleeps):

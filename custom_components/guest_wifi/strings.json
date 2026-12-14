@@ -36,6 +36,7 @@
         "description": "Which notify service should get actionable approval requests and passkey alerts? Separate several with commas. Mobile app services found: {services}",
         "data": {
           "notify_service": "Notify service (e.g. notify.mobile_app_pixel_8)",
+          "minimum_away_seconds": "Minimum continuous away duration (seconds)",
           "passkey_notifications": "Notify me about new passkey requests"
         },
         "data_description": {
@@ -108,6 +109,84 @@
         "person_uid": {
           "name": "Person UID",
           "description": "Instead of a target: the person's contact UID (person_uid attribute)."
+        }
+      }
+    },
+    "get_pending_arrivals": {
+      "name": "Get pending arrivals",
+      "description": "Return verified, current arrivals unconsumed by this consumer. No portal request is made.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Config entry",
+          "description": "Optional portal config entry ID; omit to query all loaded portals."
+        },
+        "access_level": {
+          "name": "Access level",
+          "description": "Optional exact access level filter."
+        },
+        "maximum_age": {
+          "name": "Maximum age",
+          "description": "Maximum arrival age in seconds, bounded by the 600-second RAM retention."
+        },
+        "elevated_maximum_age": {
+          "name": "Elevated maximum age",
+          "description": "Optional elevated arrival age limit, overriding maximum_age."
+        },
+        "standard_maximum_age": {
+          "name": "Standard maximum age",
+          "description": "Optional standard arrival age limit, overriding maximum_age."
+        },
+        "consumer_id": {
+          "name": "Consumer",
+          "description": "Stable purpose shared across portals. Use 1\u201364 ASCII letters, digits, underscores, periods, colons, or hyphens. Start with a letter, digit, or underscore."
+        }
+      }
+    },
+    "record_detection": {
+      "name": "Record detection",
+      "description": "Record a verified off-to-on transition. Returns detection_capacity if all 512 slots are still occupied after cleanup.",
+      "fields": {
+        "entity_id": {
+          "name": "Detection entity",
+          "description": "Binary sensor currently detecting. Caller must verify a genuine off-to-on transition."
+        },
+        "detection_id": {
+          "name": "Detection ID",
+          "description": "Exact entity_id + ':' + to_state.last_changed.isoformat()."
+        }
+      }
+    },
+    "claim_arrival": {
+      "name": "Claim arrival",
+      "description": "Atomically validate and consume an arrival and recorded detection for this consumer. Returns consumer_capacity if either record already has eight consumers.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Config entry",
+          "description": "Config entry ID returned by get_pending_arrivals or person_arrived."
+        },
+        "arrival_id": {
+          "name": "Arrival ID",
+          "description": "Stable ID returned by get_pending_arrivals or person_arrived."
+        },
+        "person_uid": {
+          "name": "Person UID",
+          "description": "Expected stable individual identity."
+        },
+        "expected_access_level": {
+          "name": "Expected access level",
+          "description": "Fail if the guest no longer has exactly this access level."
+        },
+        "maximum_age": {
+          "name": "Maximum age",
+          "description": "Maximum age of BOTH arrival and detection and maximum absolute separation, in seconds."
+        },
+        "consumer_id": {
+          "name": "Consumer",
+          "description": "Stable purpose such as front_door (1\u201364 ASCII characters). Use the same value on every portal for this door. Each record supports eight consumers."
+        },
+        "detection_id": {
+          "name": "Detection ID",
+          "description": "Previously recorded genuine detection; can succeed only once for this consumer."
         }
       }
     }

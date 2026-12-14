@@ -95,7 +95,9 @@ class PortalClient:
     async def revoke_person(self, person_uid: str) -> dict:
         return await self._request("POST", f"/api/people/{person_uid}/revoke")
 
-    async def events(self, last_event_id: str | None) -> AsyncIterator[dict]:
+    async def events(
+        self, last_event_id: str | None, on_open: Callable[[], Awaitable[None]] | None = None
+    ) -> AsyncIterator[dict]:
         """Yield events from /api/events until the connection drops."""
         headers = dict(self._headers, Accept="text/event-stream")
         if last_event_id:
@@ -108,6 +110,8 @@ class PortalClient:
                 raise PortalAuthError("invalid token")
             if resp.status >= 400:
                 raise PortalError(f"events: HTTP {resp.status}")
+            if on_open:
+                await on_open()
             data_lines: list[str] = []
             async for raw in resp.content:
                 line = raw.decode("utf-8").rstrip("\r\n")
@@ -131,12 +135,13 @@ async def run_event_stream(
     delay = 2
     while True:
         try:
-            first = True
-            async for event in client.events(last_id):
-                if first:
-                    await on_connected(True)
-                    first = False
-                    delay = 2
+
+            async def opened():
+                nonlocal delay
+                delay = 2
+                await on_connected(True)
+
+            async for event in client.events(last_id, opened):
                 last_id = str(event.get("id", last_id))
                 await on_event(event)
         except asyncio.CancelledError:

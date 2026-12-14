@@ -290,7 +290,10 @@ async def test_the_integration_offers_no_way_to_decide_a_passkey(hass: HomeAssis
     entry, _ = await _setup(hass, aioclient_mock, admin=True)
     assert set(hass.services.async_services_for_domain("guest_wifi")) == {
         "approve_request",
+        "claim_arrival",
         "deny_request",
+        "get_pending_arrivals",
+        "record_detection",
         "revoke_device",
         "revoke_person",
         "set_access_level",
