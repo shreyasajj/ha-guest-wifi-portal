@@ -110,7 +110,7 @@ async def test_registered_rename_duplicate_sse_and_atomic_claims(hass, aioclient
     assert not (await call(hass, "claim_arrival", **claim_data(arrival, did)))["claimed"]
     assert (await call(hass, "claim_arrival", **claim_data(arrival, did, "lighting")))["claimed"]
     assert await hass.config_entries.async_unload(entry.entry_id)
-    assert not coord.arrivals.records and coord.arrivals._expiry_cancel is None
+    assert not coord.arrivals.records and coord.arrivals.expiry_cancel is None
     assert STORE not in hass.data
     assert not (await call(hass, "record_detection", entity_id=CAMERA, detection_id=did))["recorded"]
     assert STORE not in hass.data
@@ -192,7 +192,7 @@ async def test_expiration_callbacks_and_failure_paths(hass, aioclient_mock, free
     from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
     from custom_components.guest_wifi.arrival_actions import view
-    from custom_components.guest_wifi.arrivals import MAX_RECORDS
+    from custom_components.guest_wifi.arrivals import MAX_DETECTIONS
 
     entry, _, _, arrival, _ = await setup_arrival(hass, aioclient_mock, freezer)
     coord = entry.runtime_data
@@ -200,7 +200,7 @@ async def test_expiration_callbacks_and_failure_paths(hass, aioclient_mock, free
     assert not (await call(hass, "record_detection", entity_id=CAMERA, detection_id="wrong"))["recorded"]
     store = hass.data[STORE]
     at = dt_util.utcnow()
-    store.records = {str(i): (CAMERA, at, set()) for i in range(MAX_RECORDS)}
+    store.records = {str(i): (CAMERA, at, set()) for i in range(MAX_DETECTIONS)}
     assert not (await call(hass, "record_detection", entity_id=CAMERA, detection_id=did))["recorded"]
     store.records.clear()
     await detection(hass)
@@ -216,7 +216,7 @@ async def test_expiration_callbacks_and_failure_paths(hass, aioclient_mock, free
     freezer.move_to(at + timedelta(seconds=601))
     async_fire_time_changed(hass, dt_util.utcnow())
     await hass.async_block_till_done()
-    assert not coord.arrivals.records and coord.arrivals._expiry_cancel is None
+    assert not coord.arrivals.records and coord.arrivals.expiry_cancel is None
     assert not store.records and store.cancel is None
     assert await hass.config_entries.async_unload(entry.entry_id)
 
@@ -266,3 +266,109 @@ async def test_portal_entry_isolation_and_shared_detection_consumption(hass, aio
     assert STORE in hass.data and coord.arrivals.records
     assert await hass.config_entries.async_unload(other.entry_id)
     assert STORE not in hass.data
+
+
+@pytest.mark.parametrize(
+    ("event_type", "device_id", "mac", "pending"),
+    [
+        ("device_offline", 2, "aa:bb:cc:00:00:02", True),
+        ("device_updated", 2, "aa:bb:cc:00:00:02", True),
+        ("device_revoked", 2, "aa:bb:cc:00:00:02", True),
+        ("device_offline", 1, "aa:bb:cc:00:00:01", False),
+        ("device_updated", 1, "aa:bb:cc:00:00:99", False),
+        ("device_revoked", 99, "aa:bb:cc:00:00:01", False),
+        ("device_revoked", None, "aa:bb:cc:00:00:02", False),
+    ],
+)
+async def test_device_events_only_invalidate_tracked_or_ambiguous(
+    hass, aioclient_mock, freezer, event_type, device_id, mac, pending
+):
+    entry, _, _, arrival, _ = await setup_arrival(hass, aioclient_mock, freezer)
+    coord = entry.runtime_data
+    await coord._on_event({"type": event_type, "data": {"person_uid": "u1", "device_id": device_id, "mac": mac}})
+    assert (await call(hass, "get_pending_arrivals"))["arrivals"] == ([arrival] if pending else [])
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_consumer_limit_keeps_existing_claims(hass, aioclient_mock, freezer):
+    from custom_components.guest_wifi.arrivals import MAX_CONSUMERS_PER_RECORD
+
+    entry, _, _, arrival, _ = await setup_arrival(hass, aioclient_mock, freezer)
+    did = await detection(hass)
+    for index in range(MAX_CONSUMERS_PER_RECORD):
+        assert (await call(hass, "claim_arrival", **claim_data(arrival, did, f"door_{index}")))["claimed"]
+    assert (await call(hass, "claim_arrival", **claim_data(arrival, did))) == {
+        "claimed": False,
+        "reason": "consumer_capacity",
+    }
+    assert not (await call(hass, "claim_arrival", **claim_data(arrival, did, "door_0")))["claimed"]
+    record = entry.runtime_data.arrivals.records[arrival["arrival_id"]]
+    assert len(record.consumed) == len(hass.data[STORE].records[did][2]) == MAX_CONSUMERS_PER_RECORD
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("consumer", ["", "has spaces", "a" * 65])
+async def test_consumer_id_validation(hass, aioclient_mock, freezer, consumer):
+    import voluptuous as vol
+
+    entry, _, _, arrival, _ = await setup_arrival(hass, aioclient_mock, freezer)
+    with pytest.raises(vol.Invalid):
+        await call(hass, "get_pending_arrivals", consumer_id=consumer)
+    with pytest.raises(vol.Invalid):
+        await call(hass, "claim_arrival", **claim_data(arrival, "d" * 120, consumer))
+    assert (await call(hass, "claim_arrival", **claim_data(arrival, "d" * 120, "c" * 64)))[
+        "reason"
+    ] == "detection_missing"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_detection_capacity_recovery_and_tombstone_preservation(hass, aioclient_mock, freezer):
+    from custom_components.guest_wifi.arrivals import MAX_DETECTIONS, RETENTION
+
+    entry, _, _, arrival, _ = await setup_arrival(hass, aioclient_mock, freezer)
+    old = await detection(hass)
+    assert (await call(hass, "claim_arrival", **claim_data(arrival, old)))["claimed"]
+    store = hass.data[STORE]
+    at = dt_util.utcnow()
+    store.records.update({f"other_{i}": (CAMERA, at, set()) for i in range(MAX_DETECTIONS - 1)})
+    freezer.move_to(at + timedelta(seconds=1))
+    hass.states.async_set(CAMERA, "off")
+    hass.states.async_set(CAMERA, "on")
+    did = f"{CAMERA}:{hass.states.get(CAMERA).last_changed.isoformat()}"
+    assert await call(hass, "record_detection", entity_id=CAMERA, detection_id=did) == {
+        "recorded": False,
+        "reason": "detection_capacity",
+    }
+    assert store.records[old][2] == {CONSUMER}
+    freezer.move_to(at + timedelta(seconds=RETENTION))
+    await detection(hass)
+    assert len(store.records) == 1 and old not in store.records
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_repeated_setup_and_unload_clears_entry_and_detection_store(hass, aioclient_mock):
+    for _ in range(3):
+        entry, _ = await _setup(hass, aioclient_mock)
+        coord = entry.runtime_data
+        await detection(hass)
+        store = hass.data[STORE]
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        assert not coord.arrivals.people and coord.arrivals.expiry_cancel is None
+        assert not store.records and store.cancel is None and STORE not in hass.data
+
+
+async def test_detection_cleanup_keeps_newer_consumed_detection(hass, aioclient_mock, freezer):
+    from custom_components.guest_wifi.arrivals import RETENTION
+
+    entry, _, _, arrival, _ = await setup_arrival(hass, aioclient_mock, freezer)
+    first = await detection(hass)
+    first_at = dt_util.utcnow()
+    freezer.move_to(first_at + timedelta(seconds=5))
+    second = await detection(hass)
+    assert (await call(hass, "claim_arrival", **claim_data(arrival, second)))["claimed"]
+    freezer.move_to(first_at + timedelta(seconds=RETENTION))
+    store = hass.data[STORE]
+    store.cleanup(dt_util.utcnow())
+    assert first not in store.records
+    assert store.records[second][2] == {CONSUMER}
+    assert await hass.config_entries.async_unload(entry.entry_id)

@@ -292,7 +292,9 @@ away duration** defaults to 300 seconds. The integration must observe that durat
 continuously, including before the first eligible arrival after startup/reconnection.
 This is in addition to the portal's own away grace period. A brief Wi-Fi dropout
 invalidates an opportunity and cannot immediately create another one. Startup, reload,
-stream loss and failed snapshots discard pending arrivals; they cannot be recovered
+stream loss and failed snapshots discard pending arrivals. Events about unrelated devices
+do not reset away time or invalidate a tracked-phone arrival. Events with ambiguous
+device identifiers invalidate the affected guest’s opportunity. Arrivals cannot be recovered
 from disk. After a failed snapshot, a new successful baseline is required.
 
 ### Actions and responses
@@ -323,7 +325,11 @@ snapshot successful and no older than 330 seconds (the existing five-minute fall
 plus 30 seconds). Both arrival and detection must be younger than `maximum_age`, and
 the absolute time between them must also fit that window. Unknown/missing data fails
 closed. A snapshot refresh does not itself prove the portal's upstream router poller
-is healthy; presence accuracy still depends on that poller and its grace period.
+is healthy. Presence accuracy still depends on that poller and its grace period.
+Arrival authorization requires explicit device `blocked: false` and `revoked: false`,
+matching device ID and MAC, and the correct owner. This payload is verified against
+portal 1.1.0. Older portals that omit authorization fields still provide ordinary
+tracker and approval functionality, while arrivals from incomplete data are rejected.
 
 Claim validation and both consumptions run in a single HA event-loop turn without
 awaits. Simultaneous claims cannot succeed twice. Consumption is per `consumer_id`:
@@ -334,16 +340,54 @@ consumer can independently consume that arrival/detection. Never generate a rand
 consumer ID for each run. Failed validation consumes neither; a successful claim stays
 consumed even if a later condition or the unlock command fails.
 
-The ledgers are RAM only. Arrivals, detections and consumer tombstones expire after
-600 seconds; action age limits cannot exceed that retention. There are at most 4096
-arrival records per entry, 4096 shared detections and 4096 consumers per record.
-Capacity exhaustion rejects new records/claims rather than evicting valid tombstones.
-The person baseline and away/proof maps follow the current portal people. Individual
-claims use dictionary lookups; snapshot processing is linear in the existing people
-and their devices. Only nonempty ledgers schedule expiration callbacks. No new polling,
-entities, recorder writes, dependencies or ongoing background tasks are introduced.
-Unload cancels the entry's expiration callback; unloading the last portal also clears
-the shared detection store and its callback.
+The RAM ledgers retain at most 256 arrivals per entry and 512 detections shared
+across entries. Each record accepts at most eight distinct consumers. Consumer IDs
+use 1–64 ASCII characters, starting with a letter, digit, or underscore. Later
+characters can also include periods, colons, and hyphens. The example uses
+`front_door` consistently. Expired records are removed after 600 seconds. At capacity,
+new arrivals are skipped, recording returns `detection_capacity`, and claims that
+would exceed the consumer limit return `consumer_capacity`. Existing consumption
+history is kept until expiration or invalidation.
+
+Claims use dictionary lookups. Snapshots supply the current person and device data,
+and expiration callbacks are reused while their deadlines stay the same. Unloading
+an entry clears its arrival ledger. Unloading the last entry also clears the shared
+detection ledger. The ledgers use no additional polling, entities, permanent tasks,
+or persistent storage.
+
+### Ledger memory measurements
+
+Measured with Python 3.14.7 on macOS using `tracemalloc`. Numbers are incremental
+Python allocations in KiB, reported as retained / peak. The harness measures the
+ledger containers, records, IDs, synthetic identity fields, and consumption sets.
+It excludes portal snapshots, Home Assistant framework overhead, and the event
+loop’s timer machinery. It reuses eight consumer strings across records, as an
+installation with eight recurring consumers would. Results vary by Python version
+and workload.
+
+| Workload | Before | After |
+|---|---:|---:|
+| Empty | 1.1 / 1.3 | 1.1 / 1.3 |
+| 10 arrivals, 30 detections | 22.0 / 22.5 | 21.3 / 21.8 |
+| 50 arrivals, 100 detections | 80.7 / 81.2 | 78.1 / 78.6 |
+| 256 arrivals, 512 detections | 387.8 / 388.3 | 379.6 / 380.1 |
+| 256 arrivals, 512 detections, eight consumers each | 771.1 / 771.7 | 762.1 / 762.6 |
+| Before-only cap of 4,096 arrivals and 4,096 detections, eight consumers each | 8596.6 / 8597.1 | Rejected above the new caps |
+| 50 fill and expire cycles at 256 / 512 with eight consumers | 25.7 / 786.2 | 15.5 / 770.2 |
+| 50 ledger creation and teardown cycles at the same load | 25.5 / 786.4 | 14.2 / 769.4 |
+
+After cleanup, the final retained samples across five batches of ten expiry cycles
+ranged from 15.3 to 15.5 KiB. Across creation and teardown cycles they ranged from
+14.1 to 14.2 KiB. Component tests separately exercise repeated Home Assistant
+integration setup and unload, and check that the stores and callbacks are cleared.
+
+Run the benchmark in the test environment. To compare a revision, pass the path
+to its checkout as an argument.
+
+```sh
+python scripts/measure_arrival_memory.py
+python scripts/measure_arrival_memory.py /path/to/baseline-checkout
+```
 
 ### Automatic front door unlocking
 
@@ -358,8 +402,8 @@ fragments. They use your camera `binary_sensor.front_door_person` and lock
 `lock.front_door_bluetooth`. Replace `device_tracker.replace_with_your_phone` with
 your actual phone tracker. Timing values are near the beginning; keep the camera
 trigger's entity and `camera` variable consistent if you rename it. If changing the
-30-minute override duration, also change the main automation's 1800/1805-second
-expiration bounds.
+override duration, keep the main automation’s `override_limit`, the override timer
+duration, and its one-shot state trigger duration in sync.
 
 Keep these existing helpers (create through **Settings > Devices & services > Helpers**
 only if absent):
@@ -382,9 +426,15 @@ detection. The lock must be locked and the camera must still be on with the same
 detection timestamp. Standard guests always require your phone home. Elevated guests
 require your phone home or a valid active override whose toggle was enabled **before**
 their actual arrival. Enabling it later cannot authorize an old arrival. The override
-resets on HA startup, cancels when disabled, and turns off on timer expiry, pause,
-unavailability or invalid state. Each guest can independently arrive during its
-30-minute lifetime. The elevated access toggle is always required.
+resets on HA startup and on an `automation_reloaded` event. It cancels when disabled
+and turns off if the timer fails to start, expires, pauses, or becomes invalid.
+A separate one-shot state trigger turns off the toggle after 30 minutes even if the
+timer was extended. The unlock check independently rejects an override once 1800
+seconds have elapsed since the toggle was enabled. Reloading or disabling an
+individual automation can cancel its pending trigger. The time check in the unlock
+automation still applies. Each guest can independently arrive during the override.
+The applicable access toggle must already be on before the guest arrives. Turning
+it off and on again cannot revive that arrival.
 
 The main automation queues runs, checks every condition before claiming, then checks
 identity, presence, phone, access, timing, camera, your phone/override, toggle and lock
@@ -400,11 +450,18 @@ door owns the connected phone. Presence can be delayed or stale, and this system
 miss arrivals during outages, reconnects or short departures. Choose automatic door
 access with that limitation in mind.
 
+Both examples set `trace.stored_traces` to zero. Home Assistant’s Recorder is
+separate and may still retain `guest_wifi_person_arrived`, `automation_triggered`,
+and entity history according to its filters. The arrival event includes guest
+identity and timing. The integration leaves those filters to the administrator.
+[Automation traces](https://www.home-assistant.io/docs/automation/testing/#changing-the-number-of-stored-traces) · [Recorder filters](https://www.home-assistant.io/integrations/recorder/#configure-filter)
+
 ### Upgrade and validation
 
 For an unreleased local install, copy the complete updated `custom_components/guest_wifi`
 folder into `/config/custom_components/guest_wifi`, then restart HA. Existing config
-entries, entities, approvals and services are retained; no migration is needed.
+entries, entities, approvals and services require no migration. Replace both installed
+example automations to apply the new toggle timing and trace settings.
 Install and enable both example automations after reviewing the entity IDs and helper
 states. A restart intentionally clears all pending opportunities. HACS installation
 is unchanged once an approved release is published. These changes do not publish a

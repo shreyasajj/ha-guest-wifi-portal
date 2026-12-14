@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from custom_components.guest_wifi.arrivals import MAX_RECORDS, RETENTION, ArrivalLedger, timestamp
+from custom_components.guest_wifi.arrivals import MAX_ARRIVALS_PER_ENTRY, RETENTION, ArrivalLedger, timestamp
 
 START = datetime(2026, 12, 14, 12, tzinfo=UTC)
 
@@ -185,7 +185,7 @@ def test_stale_presence_future_timestamp_invalid_phone_and_bounded_records():
     from custom_components.guest_wifi.arrivals import Arrival
 
     at = START + timedelta(seconds=301)
-    ledger.records = {str(i): Arrival(str(i), at, ()) for i in range(MAX_RECORDS)}
+    ledger.records = {str(i): Arrival(str(i), at, ()) for i in range(MAX_ARRIVALS_PER_ENTRY)}
     assert not arrive(ledger)[0]
 
 
@@ -203,3 +203,70 @@ def test_timestamp_parser_failure_is_closed(monkeypatch, error):
 
     monkeypatch.setattr(arrivals.dt_util, "parse_datetime", fail)
     assert timestamp("invalid") is None
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("blocked", None),
+        ("blocked", "false"),
+        ("blocked", 0),
+        ("blocked", True),
+        ("person_uid", "different"),
+        ("device_id", True),
+        ("device_id", None),
+        ("mac", None),
+    ],
+)
+def test_rejects_malformed_phone_authorization(field, value):
+    from custom_components.guest_wifi.arrivals import phone
+
+    p = person()
+    p["devices"][0][field] = value
+    assert phone(p) is None
+    del p["devices"][0]["blocked"]
+    assert phone(p) is None
+
+
+def test_other_device_change_does_not_reset_away_duration():
+    ledger = seed()
+    ledger.invalidate_device({"person_uid": "u1", "device_id": 92, "mac": "laptop"})
+    assert len(arrive(ledger)[0]) == 1
+
+
+def test_capacity_recovers_without_evicting_unexpired_arrivals():
+    from custom_components.guest_wifi.arrivals import Arrival
+
+    ledger = seed()
+    for i in range(MAX_ARRIVALS_PER_ENTRY):
+        record = Arrival(f"other_{i}", START - timedelta(seconds=400), ())
+        record.consumed.add("front_door")
+        ledger.records[record.arrival_id] = record
+    ledger.cleanup(START)
+    assert len(ledger.records) == MAX_ARRIVALS_PER_ENTRY
+    assert all("front_door" in record.consumed for record in ledger.records.values())
+    assert len(arrive(ledger)[0]) == 1
+    assert len(ledger.records) == 1
+
+
+def test_old_sse_proof_is_pruned_after_expiry():
+    ledger = seed()
+    ledger.proof({"at": START.isoformat(), "data": {"person_uid": "u1", "home": True, "device_mac": "u1"}}, START)
+    assert "u1" in ledger.proofs
+    ledger.cleanup(START + timedelta(seconds=91))
+    assert not ledger.proofs
+
+
+def test_cleanup_keeps_newer_arrival_and_consumption():
+    from custom_components.guest_wifi.arrivals import Arrival
+
+    ledger = seed()
+    old = Arrival("older", START - timedelta(seconds=RETENTION), ())
+    new = Arrival("newer", START, ())
+    new.consumed.add("front_door")
+    ledger.records.update({r.arrival_id: r for r in (old, new)})
+    ledger._record_ids.update({r.person_uid: r.arrival_id for r in (old, new)})
+    ledger.cleanup(START)
+    assert ledger.records == {new.arrival_id: new}
+    assert ledger._record_ids == {new.person_uid: new.arrival_id}
+    assert new.consumed == {"front_door"}

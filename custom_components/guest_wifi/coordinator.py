@@ -77,19 +77,24 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _schedule_arrival_expiry(self) -> None:
         ledger = self.arrivals
-        if ledger._expiry_cancel:
-            ledger._expiry_cancel()
-            ledger._expiry_cancel = None
-        if ledger.records:
-            at = min(r.at for r in ledger.records.values()) + timedelta(seconds=RETENTION + 0.001)
+        at = min((r.at for r in ledger.records.values()), default=None)
+        deadline = at + timedelta(seconds=RETENTION) if at is not None else None
+        if deadline == ledger.expiry_at:
+            return
+        if ledger.expiry_cancel:
+            ledger.expiry_cancel()
+            ledger.expiry_cancel = None
+        ledger.expiry_at = deadline
+        if deadline is not None:
 
             @callback
-            def expire(now):
-                ledger._expiry_cancel = None
-                ledger.cleanup(now)
+            def expire(_deadline):
+                ledger.expiry_at = None
+                ledger.expiry_cancel = None
+                ledger.cleanup(dt_util.utcnow())
                 self._schedule_arrival_expiry()
 
-            ledger._expiry_cancel = async_track_point_in_utc_time(self.hass, expire, at)
+            ledger.expiry_cancel = async_track_point_in_utc_time(self.hass, expire, deadline)
 
     # --------------------------------------------------------------- push
     def start(self) -> None:
@@ -127,15 +132,14 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         etype, data = event.get("type"), event.get("data", {})
         if etype == "person_home":
             self.arrivals.proof(event, dt_util.utcnow())
+        elif etype in {"device_updated", "device_revoked", "device_offline"}:
+            self.arrivals.invalidate_device(data)
         elif etype in {
             "person_away",
             "person_revoked",
             "person_unblocked",
             "person_removed",
             "person_access_changed",
-            "device_updated",
-            "device_revoked",
-            "device_offline",
         }:
             uid = data.get("person_uid")
             if uid:
