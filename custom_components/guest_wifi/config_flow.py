@@ -10,7 +10,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import PortalAuthError, PortalClient, PortalError
-from .const import CONF_NOTIFY, CONF_TOKEN, CONF_URL, CONF_VERIFY_SSL, DOMAIN
+from .const import CONF_NOTIFY, CONF_PASSKEY_NOTIFY, CONF_TOKEN, CONF_URL, CONF_VERIFY_SSL, DOMAIN
 
 
 class GuestWifiConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -90,6 +90,9 @@ class GuestWifiOptionsFlow(OptionsFlow):
             data_schema=vol.Schema(
                 {
                     vol.Optional(CONF_NOTIFY, default=current): str,
+                    vol.Optional(
+                        CONF_PASSKEY_NOTIFY, default=self.config_entry.options.get(CONF_PASSKEY_NOTIFY, True)
+                    ): bool,
                     vol.Optional(
                         "minimum_away_seconds", default=self.config_entry.options.get("minimum_away_seconds", 300)
                     ): vol.All(vol.Coerce(int), vol.Range(min=0, max=86400)),
