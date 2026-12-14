@@ -12,7 +12,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.util import dt as dt_util
 
-from .arrivals import MAX_RECORDS, RETENTION
+from .arrivals import MAX_CONSUMER_ID_LENGTH, MAX_CONSUMERS_PER_RECORD, MAX_DETECTIONS, RETENTION
 from .const import ACCESS_LEVELS, DOMAIN
 
 STORE = f"{DOMAIN}_arrival_detections"
@@ -56,20 +56,36 @@ class Detections:
         self.hass = hass
         self.records = {}
         self.cancel = None
+        self.deadline = None
 
     @callback
     def cleanup(self, now):
-        self.records = {k: v for k, v in self.records.items() if 0 <= (now - v[1]).total_seconds() <= RETENTION}
+        if self.deadline is not None and now < self.deadline:
+            return
+        expired = [key for key, record in self.records.items() if (now - record[1]).total_seconds() >= RETENTION]
+        if expired and len(expired) == len(self.records):
+            self.records.clear()
+        else:
+            for key in expired:
+                del self.records[key]
+        self.schedule()
+
+    def schedule(self):
+        at = min((record[1] for record in self.records.values()), default=None)
+        deadline = at + timedelta(seconds=RETENTION) if at is not None else None
+        if deadline == self.deadline:
+            return
         if self.cancel:
             self.cancel()
             self.cancel = None
-        if self.records:
-            at = min(v[1] for v in self.records.values()) + timedelta(seconds=RETENTION + 0.001)
-            self.cancel = async_track_point_in_utc_time(self.hass, self.cleanup, at)
+        self.deadline = deadline
+        if deadline is not None:
+            self.cancel = async_track_point_in_utc_time(self.hass, self.cleanup, deadline)
 
     def clear(self):
         if self.cancel:
             self.cancel()
+        self.cancel = self.deadline = None
         self.records.clear()
 
 
@@ -105,7 +121,7 @@ def register_arrival_actions(hass):
             not state
             or state.state != "on"
             or state.attributes.get("restored")
-            or not 0 <= (now - state.last_changed).total_seconds() <= RETENTION
+            or not 0 <= (now - state.last_changed).total_seconds() < RETENTION
         ):
             return {"recorded": False}
         detection_id = f"{entity_id}:{state.last_changed.isoformat()}"
@@ -114,10 +130,11 @@ def register_arrival_actions(hass):
         detections = store()
         detections.cleanup(now)
         if detection_id not in detections.records:
-            if len(detections.records) >= MAX_RECORDS:
-                return {"recorded": False}
+            if len(detections.records) >= MAX_DETECTIONS:
+                return {"recorded": False, "reason": "detection_capacity"}
             detections.records[detection_id] = (entity_id, state.last_changed, set())
-            detections.cleanup(now)
+            if detections.deadline is None or state.last_changed + timedelta(seconds=RETENTION) < detections.deadline:
+                detections.schedule()
         return {"recorded": True, "detection_id": detection_id}
 
     async def pending(call):
@@ -125,7 +142,6 @@ def register_arrival_actions(hass):
         result = []
         for coord in coords(call.data.get("config_entry_id")):
             ledger = coord.arrivals
-            ledger.cleanup(now)
             if not coord.last_update_success:
                 continue
             for arrival in ledger.records.values():
@@ -170,20 +186,24 @@ def register_arrival_actions(hass):
             or state.attributes.get("restored")
             or not 0 <= (now - at).total_seconds() <= maximum_age
             or abs((at - arrival.at).total_seconds()) > maximum_age
-            or len(consumed) >= MAX_RECORDS
-            or len(arrival.consumed) >= MAX_RECORDS
+            or (now - at).total_seconds() >= RETENTION
         ):
             return {"claimed": False, "reason": "detection_invalid"}
+        if len(consumed) >= MAX_CONSUMERS_PER_RECORD or len(arrival.consumed) >= MAX_CONSUMERS_PER_RECORD:
+            return {"claimed": False, "reason": "consumer_capacity"}
         # No suspension between checking and consuming; shared across entries for this consumer.
         arrival.consumed.add(consumer)
         consumed.add(consumer)
         return {"claimed": True, **data, "detection_id": call.data["detection_id"]}
 
     text = vol.All(cv.string, vol.Length(min=1, max=255))
+    consumer_id = vol.All(
+        cv.string, vol.Length(min=1, max=MAX_CONSUMER_ID_LENGTH), vol.Match(r"[A-Za-z0-9_][A-Za-z0-9_.:-]*\Z")
+    )
     age = vol.All(vol.Coerce(float), vol.Range(min=0, max=RETENTION))
     common = {
         vol.Optional("config_entry_id"): text,
-        vol.Optional("consumer_id", default="default"): text,
+        vol.Optional("consumer_id", default="default"): consumer_id,
         vol.Optional("maximum_age", default=180): age,
     }
     hass.services.async_register(
@@ -210,7 +230,7 @@ def register_arrival_actions(hass):
                 vol.Required("arrival_id"): text,
                 vol.Required("person_uid"): text,
                 vol.Required("expected_access_level"): vol.In(ACCESS_LEVELS),
-                vol.Required("consumer_id"): text,
+                vol.Required("consumer_id"): consumer_id,
                 vol.Required("detection_id"): text,
                 vol.Required("maximum_age"): age,
             }

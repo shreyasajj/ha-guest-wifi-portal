@@ -1,5 +1,7 @@
 alias: Guest arrival - temporary elevated away override
 description: Thirty minutes, reset on startup, and fail closed on any invalid timer state.
+trace:
+  stored_traces: 0
 mode: queued
 max: 20
 variables:
@@ -8,10 +10,18 @@ triggers:
   - trigger: homeassistant
     event: start
     id: startup
+  - trigger: event
+    event_type: automation_reloaded
+    id: reload
   - trigger: state
     entity_id: input_boolean.guest_door_away_override
     to: "on"
     id: enable
+  - trigger: state
+    entity_id: input_boolean.guest_door_away_override
+    to: "on"
+    for: "00:30:00"
+    id: deadline
   - trigger: state
     entity_id: input_boolean.guest_door_away_override
     to: "off"
@@ -27,6 +37,11 @@ triggers:
     id: finished
 conditions: []
 actions:
+  - condition: template
+    value_template: >-
+      {{ trigger.id != 'deadline'
+         or (is_state('input_boolean.guest_door_away_override', 'on')
+             and states.input_boolean.guest_door_away_override.last_changed == trigger.to_state.last_changed) }}
   - choose:
       - conditions: "{{ trigger.id == 'enable' }}"
         sequence:
@@ -38,13 +53,25 @@ actions:
                      and not trigger.to_state.attributes.get('restored', false)
                      and is_state('input_boolean.guest_door_away_override', 'on')
                      and states.input_boolean.guest_door_away_override.last_changed == trigger.to_state.last_changed
-                     and states('timer.elevated_guest_away_override') in ['idle', 'active'] }}
+                     and is_state('timer.elevated_guest_away_override', 'idle') }}
             then:
               - action: timer.start
+                continue_on_error: true
                 target:
                   entity_id: timer.elevated_guest_away_override
                 data:
                   duration: "{{ override_duration }}"
+              - if:
+                  - condition: template
+                    value_template: >-
+                      {% set timer = states.timer.elevated_guest_away_override %}
+                      {{ timer.state != 'active'
+                         or timer.last_changed < trigger.to_state.last_changed
+                         or as_timestamp(timer.attributes.get('finishes_at'), 0) <= as_timestamp(now()) }}
+                then:
+                  - action: input_boolean.turn_off
+                    target:
+                      entity_id: input_boolean.guest_door_away_override
             else:
               - action: input_boolean.turn_off
                 target:

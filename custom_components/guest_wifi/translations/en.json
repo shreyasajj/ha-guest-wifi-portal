@@ -134,13 +134,13 @@
         },
         "consumer_id": {
           "name": "Consumer",
-          "description": "Stable automation purpose, shared across portals. Different consumers claim independently."
+          "description": "Stable purpose shared across portals. Use 1\u201364 ASCII letters, digits, underscores, periods, colons, or hyphens. Start with a letter, digit, or underscore."
         }
       }
     },
     "record_detection": {
       "name": "Record detection",
-      "description": "Call only from a verified off-to-on trigger with neither state restored. Records current detection in RAM without resetting consumption. No portal request is made.",
+      "description": "Record a verified off-to-on transition. Returns detection_capacity if all 512 slots are still occupied after cleanup.",
       "fields": {
         "entity_id": {
           "name": "Detection entity",
@@ -154,7 +154,7 @@
     },
     "claim_arrival": {
       "name": "Claim arrival",
-      "description": "Atomically validate and consume an arrival and recorded detection for this consumer. Returns claimed and a reason on failure. Never retries an unlock.",
+      "description": "Atomically validate and consume an arrival and recorded detection for this consumer. Returns consumer_capacity if either record already has eight consumers.",
       "fields": {
         "config_entry_id": {
           "name": "Config entry",
@@ -178,7 +178,7 @@
         },
         "consumer_id": {
           "name": "Consumer",
-          "description": "Stable purpose such as front_door; use the same value on every portal for this door."
+          "description": "Stable purpose such as front_door (1\u201364 ASCII characters). Use the same value on every portal for this door. Each record supports eight consumers."
         },
         "detection_id": {
           "name": "Detection ID",

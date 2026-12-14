@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from hashlib import sha256
@@ -9,9 +10,13 @@ from hashlib import sha256
 from homeassistant.util import dt as dt_util
 
 RETENTION = 600
-MAX_RECORDS = 4096
+MAX_ARRIVALS_PER_ENTRY = 256
+MAX_DETECTIONS = 512
+MAX_CONSUMERS_PER_RECORD = 8
+MAX_CONSUMER_ID_LENGTH = 64
 FRESHNESS = 330
 PROOF_MAX_AGE = 90
+DEVICE_MAC = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", re.IGNORECASE)
 
 
 def timestamp(value) -> datetime | None:
@@ -26,16 +31,20 @@ def timestamp(value) -> datetime | None:
 
 
 def phone(person: dict) -> dict | None:
+    device_id = person.get("tracked_device_id")
+    mac = person.get("tracked_device_mac")
+    if type(device_id) is not int or device_id <= 0 or not isinstance(mac, str) or not mac:
+        return None
     return next(
         (
             d
             for d in person.get("devices", [])
-            if d.get("mac") == person.get("tracked_device_mac")
-            and d.get("device_id") == person.get("tracked_device_id")
-            and d.get("device_id") is not None
+            if d.get("mac") == mac
+            and type(d.get("device_id")) is int
+            and d["device_id"] == device_id
             and d.get("type") == "phone"
             and d.get("revoked") is False
-            and not d.get("blocked", False)
+            and d.get("blocked") is False
             and d.get("person_uid") == person.get("person_uid")
         ),
         None,
@@ -59,16 +68,17 @@ def authorized(person: dict) -> bool:
     )
 
 
-@dataclass
+@dataclass(slots=True)
 class Arrival:
     person_uid: str
     at: datetime
     identity: tuple
     consumed: set[str] = field(default_factory=set)
 
-    @property
-    def arrival_id(self) -> str:
-        return sha256(f"{self.person_uid}:{self.at.isoformat()}".encode()).hexdigest()
+    arrival_id: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.arrival_id = sha256(f"{self.person_uid}:{self.at.isoformat()}".encode()).hexdigest()
 
 
 class ArrivalLedger:
@@ -85,15 +95,19 @@ class ArrivalLedger:
         self.proofs: dict[str, datetime] = {}
         self.records: dict[str, Arrival] = {}
         self._record_ids: dict[str, str] = {}
+        self._phone_owners: dict[int | str, tuple[str, ...]] = {}
         self.snapshot_at: datetime | None = None
         self.connected_since: datetime | None = None
-        self._expiry_cancel = None
+        self.expiry_cancel = None
+        self.expiry_at: datetime | None = None
 
     def clear(self) -> None:
-        if self._expiry_cancel:
-            self._expiry_cancel()
-            self._expiry_cancel = None
+        if self.expiry_cancel:
+            self.expiry_cancel()
+            self.expiry_cancel = None
+        self.expiry_at = None
         self.people.clear()
+        self._phone_owners.clear()
         self.away_since.clear()
         self.proofs.clear()
         self.records.clear()
@@ -125,18 +139,59 @@ class ArrivalLedger:
         ):
             self.proofs[uid] = max(at, self.proofs.get(uid, at))
 
+    def invalidate_device(self, data: dict) -> None:
+        """Use device identifiers independently of the event's reported owner."""
+        uid = data.get("person_uid")
+        device_id = data.get("device_id")
+        mac = data.get("mac")
+        id_valid = type(device_id) is int and device_id > 0
+        mac_valid = isinstance(mac, str) and DEVICE_MAC.fullmatch(mac) is not None
+        id_owners = self._phone_owners.get(device_id, ()) if id_valid else ()
+        mac_owners = self._phone_owners.get(mac.casefold(), ()) if isinstance(mac, str) else ()
+        if id_owners or mac_owners:
+            for owner in {*id_owners, *mac_owners}:
+                self.invalidate(owner)
+
+        if id_valid and mac_valid:
+            # Both identifiers were checked against every tracked phone in this snapshot.
+            return
+        if isinstance(uid, str) and uid in self.people:
+            self.invalidate(uid)
+        elif not id_owners and not mac_owners:
+            # Nothing identifies the affected guest. Drop existing opportunities and
+            # away baselines without discarding the authoritative snapshot or index.
+            self.records.clear()
+            self._record_ids.clear()
+            self.proofs.clear()
+            self.away_since.clear()
+
     def cleanup(self, now: datetime) -> None:
-        self.records = {k: r for k, r in self.records.items() if 0 <= (now - r.at).total_seconds() <= RETENTION}
-        self._record_ids = {r.person_uid: key for key, r in self.records.items()}
-        self.proofs = {k: at for k, at in self.proofs.items() if 0 <= (now - at).total_seconds() <= PROOF_MAX_AGE}
+        expired = [key for key, r in self.records.items() if not 0 <= (now - r.at).total_seconds() < RETENTION]
+        if expired and len(expired) == len(self.records):
+            self.records.clear()
+            self._record_ids.clear()
+        else:
+            for key in expired:
+                record = self.records.pop(key)
+                self._record_ids.pop(record.person_uid, None)
+        for uid in [uid for uid, at in self.proofs.items() if not 0 <= (now - at).total_seconds() <= PROOF_MAX_AGE]:
+            self.proofs.pop(uid)
 
     def reconcile(self, data: dict, now: datetime) -> list[Arrival]:
         self.cleanup(now)
         current = {p["person_uid"]: p for p in data.get("people", [])}
         arrivals = []
+        phone_owners: dict[int | str, tuple[str, ...]] = {}
         for uid in self.people.keys() - current.keys():
             self.invalidate(uid)
         for uid, person in current.items():
+            device_id = person.get("tracked_device_id")
+            mac = person.get("tracked_device_mac")
+            if type(device_id) is int and device_id > 0:
+                phone_owners[device_id] = (*phone_owners.get(device_id, ()), uid)
+            if isinstance(mac, str) and mac:
+                key = mac.casefold()
+                phone_owners[key] = (*phone_owners.get(key, ()), uid)
             old = self.people.get(uid)
             same = old is not None and signature(old) == signature(person)
             at = timestamp(person.get("home_changed_at"))
@@ -144,9 +199,12 @@ class ArrivalLedger:
             if not same or not authorized(person) or (person.get("home") is not True and old.get("home") is not False):
                 self.invalidate(uid)
             if authorized(person) and person.get("home") is False:
-                if same and old.get("home") is False and uid in self.away_since:
-                    pass
-                else:
+                if not (
+                    same
+                    and old.get("home") is False
+                    and old.get("home_changed_at") == person.get("home_changed_at")
+                    and uid in self.away_since
+                ):
                     self.away_since[uid] = now
             elif person.get("home") is True:
                 since = self.away_since.pop(uid, None)
@@ -168,24 +226,25 @@ class ArrivalLedger:
                     and 0 <= (proof - at).total_seconds() <= 2
                     and self.connected_since is not None
                     and at >= self.connected_since
-                    and len(self.records) < MAX_RECORDS
+                    and len(self.records) < MAX_ARRIVALS_PER_ENTRY
                 ):
                     arrival = Arrival(uid, at, signature(person))
                     self.records[arrival.arrival_id] = arrival
                     self._record_ids[uid] = arrival.arrival_id
                     arrivals.append(arrival)
                 self.proofs.pop(uid, None)
-        self.records = {
-            key: record
-            for key, record in self.records.items()
-            if timestamp(current.get(record.person_uid, {}).get("home_changed_at")) == record.at
-            and current.get(record.person_uid, {}).get("home") is True
-            and authorized(current[record.person_uid])
-            and signature(current[record.person_uid]) == record.identity
-            and phone(current[record.person_uid]).get("online") is True
-        }
-        self._record_ids = {r.person_uid: key for key, r in self.records.items()}
+        for record in tuple(self.records.values()):
+            person = current.get(record.person_uid, {})
+            if (
+                signature(person) != record.identity
+                or person.get("home") is not True
+                or timestamp(person.get("home_changed_at")) != record.at
+                or not (tracked := phone(person))
+                or tracked.get("online") is not True
+            ):
+                self.invalidate(record.person_uid)
         self.people = current
+        self._phone_owners = phone_owners
         self.snapshot_at = now
         return arrivals
 
@@ -196,7 +255,8 @@ class ArrivalLedger:
             and self.connected_since is not None
             and self.snapshot_at is not None
             and 0 <= (now - self.snapshot_at).total_seconds() <= FRESHNESS
-            and 0 <= (now - arrival.at).total_seconds() <= min(maximum_age, RETENTION)
+            and 0 <= (now - arrival.at).total_seconds() <= maximum_age
+            and (now - arrival.at).total_seconds() < RETENTION
             and consumer not in arrival.consumed
             and authorized(p)
             and p.get("home") is True

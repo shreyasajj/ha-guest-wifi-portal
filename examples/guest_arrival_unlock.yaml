@@ -1,11 +1,14 @@
 alias: Guest arrival - front door unlock
 description: Exclusive individual arrival and camera claims; existing relocking is unchanged.
+trace:
+  stored_traces: 0
 mode: queued
 max: 20
 max_exceeded: silent
 variables:
   elevated_window: 180
   standard_window: 30
+  override_limit: 1800
   consumer: front_door
   camera: binary_sensor.front_door_person
   door_lock: lock.front_door_bluetooth
@@ -65,6 +68,8 @@ actions:
                 {% set elapsed = as_timestamp(now()) - arrived %}
                 {% set camera_age = as_timestamp(now()) - (detection_at | float(0)) %}
                 {% set elevated = guest.access_level == 'elevated' %}
+                {% set access = states.input_boolean.elevated_guest_access if elevated
+                   else states.input_boolean.standard_guest_access %}
                 {% set override = states.input_boolean.guest_door_away_override %}
                 {% set timer = states.timer.elevated_guest_away_override %}
                 {% set expires = as_timestamp(timer.attributes.get('finishes_at'), 0) %}
@@ -74,8 +79,8 @@ actions:
                    and timer.state == 'active' and not timer.attributes.get('restored', false)
                    and enabled_at < arrived
                    and as_timestamp(timer.last_changed) >= enabled_at
-                   and 0 < expires - as_timestamp(now()) <= 1800
-                   and 0 <= expires - enabled_at <= 1805 %}
+                   and 0 <= as_timestamp(now()) - enabled_at < override_limit
+                   and expires > as_timestamp(now()) %}
                 {{ p.state == 'home' and p.attributes.get('person_uid') == guest.person_uid
                    and p.attributes.get('access_level') == guest.access_level
                    and p.attributes.get('blocked') == false
@@ -90,8 +95,8 @@ actions:
                    and camera ~ ':' ~ states[camera].last_changed.isoformat() == detection_id
                    and not states[camera].attributes.get('restored', false)
                    and is_state(door_lock, 'locked')
-                   and is_state('input_boolean.elevated_guest_access' if elevated
-                                else 'input_boolean.standard_guest_access', 'on')
+                   and access.state == 'on' and not access.attributes.get('restored', false)
+                   and as_timestamp(access.last_changed) < arrived
                    and ((is_state(owner_phone, 'home')
                          and not states[owner_phone].attributes.get('restored', false)) or away_ok) }}
           then:
