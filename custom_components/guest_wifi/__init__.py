@@ -13,6 +13,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import PortalClient, PortalConflict, PortalError, PortalForbidden, PortalNotFound
+from .arrival_actions import register_arrival_actions, unload_detections
 from .const import (
     ACCESS_LEVELS,
     CONF_TOKEN,
@@ -48,6 +49,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GuestWifiConfigEntry) ->
     entry.async_on_unload(entry.add_update_listener(_options_updated))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _register_services(hass)
+    register_arrival_actions(hass)
     if coordinator.can_change_access:
         _register_access_service(hass)
     return True
@@ -55,6 +57,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GuestWifiConfigEntry) ->
 
 async def async_unload_entry(hass: HomeAssistant, entry: GuestWifiConfigEntry) -> bool:
     await entry.runtime_data.stop()
+    unload_detections(hass, entry.entry_id)
     # Offered again on the next setup only if the token may still change access levels.
     if hass.services.has_service(DOMAIN, SERVICE_SET_ACCESS_LEVEL):
         hass.services.async_remove(DOMAIN, SERVICE_SET_ACCESS_LEVEL)

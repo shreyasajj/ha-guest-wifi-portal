@@ -61,3 +61,123 @@ set_access_level:
       required: false
       selector:
         text:
+
+get_pending_arrivals:
+  name: Get pending arrivals
+  description: Return verified, current arrivals unconsumed by this consumer. No portal request is made.
+  fields:
+    config_entry_id:
+      name: Config entry
+      description: Optional portal config entry ID; omit to query all loaded portals.
+      selector:
+        text:
+    access_level:
+      name: Access level
+      description: Optional exact access level filter.
+      selector:
+        select:
+          options: [standard, elevated]
+    maximum_age:
+      name: Maximum age
+      description: Maximum arrival age in seconds, bounded by the 600-second RAM retention.
+      default: 180
+      selector:
+        number:
+          min: 0
+          max: 600
+          unit_of_measurement: s
+          mode: box
+    elevated_maximum_age:
+      name: Elevated maximum age
+      description: Optional elevated arrival age limit, overriding maximum_age.
+      selector:
+        number:
+          min: 0
+          max: 600
+          unit_of_measurement: s
+          mode: box
+    standard_maximum_age:
+      name: Standard maximum age
+      description: Optional standard arrival age limit, overriding maximum_age.
+      selector:
+        number:
+          min: 0
+          max: 600
+          unit_of_measurement: s
+          mode: box
+    consumer_id:
+      name: Consumer
+      description: Stable automation purpose, shared across portals. Different consumers claim independently.
+      default: default
+      selector:
+        text:
+
+record_detection:
+  name: Record detection
+  description: Call only from a verified off-to-on trigger with neither state restored. Records current detection in RAM without resetting consumption. No portal request is made.
+  fields:
+    entity_id:
+      name: Detection entity
+      description: Binary sensor currently detecting. Caller must verify a genuine off-to-on transition.
+      required: true
+      selector:
+        entity:
+          domain: binary_sensor
+    detection_id:
+      name: Detection ID
+      description: "Exact entity_id + ':' + to_state.last_changed.isoformat()."
+      required: true
+      selector:
+        text:
+
+claim_arrival:
+  name: Claim arrival
+  description: Atomically validate and consume an arrival and recorded detection for this consumer. Returns claimed and a reason on failure. Never retries an unlock.
+  fields:
+    config_entry_id:
+      name: Config entry
+      description: Config entry ID returned by get_pending_arrivals or person_arrived.
+      required: true
+      selector:
+        text:
+    arrival_id:
+      name: Arrival ID
+      description: Stable ID returned by get_pending_arrivals or person_arrived.
+      required: true
+      selector:
+        text:
+    person_uid:
+      name: Person UID
+      description: Expected stable individual identity.
+      required: true
+      selector:
+        text:
+    expected_access_level:
+      name: Expected access level
+      description: Fail if the guest no longer has exactly this access level.
+      required: true
+      selector:
+        select:
+          options: [standard, elevated]
+    maximum_age:
+      name: Maximum age
+      description: Maximum age of BOTH arrival and detection and maximum absolute separation, in seconds.
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 600
+          unit_of_measurement: s
+          mode: box
+    consumer_id:
+      name: Consumer
+      description: Stable purpose such as front_door; use the same value on every portal for this door.
+      required: true
+      selector:
+        text:
+    detection_id:
+      name: Detection ID
+      description: Previously recorded genuine detection; can succeed only once for this consumer.
+      required: true
+      selector:
+        text:

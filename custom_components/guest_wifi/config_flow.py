@@ -87,7 +87,14 @@ class GuestWifiOptionsFlow(OptionsFlow):
         current = self.config_entry.options.get(CONF_NOTIFY, "")
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema({vol.Optional(CONF_NOTIFY, default=current): str}),
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_NOTIFY, default=current): str,
+                    vol.Optional(
+                        "minimum_away_seconds", default=self.config_entry.options.get("minimum_away_seconds", 300)
+                    ): vol.All(vol.Coerce(int), vol.Range(min=0, max=86400)),
+                }
+            ),
             description_placeholders={
                 "services": ", ".join(s for s in notify_services if "mobile_app" in s) or "none found"
             },

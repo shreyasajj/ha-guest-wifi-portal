@@ -1,0 +1,122 @@
+alias: Guest arrival - front door unlock
+description: Exclusive individual arrival and camera claims; existing relocking is unchanged.
+mode: queued
+max: 20
+max_exceeded: silent
+variables:
+  elevated_window: 180
+  standard_window: 30
+  consumer: front_door
+  camera: binary_sensor.front_door_person
+  door_lock: lock.front_door_bluetooth
+  owner_phone: device_tracker.replace_with_your_phone
+triggers:
+  - trigger: event
+    event_type: guest_wifi_person_arrived
+    id: arrival
+  - trigger: state
+    entity_id: binary_sensor.front_door_person
+    from: "off"
+    to: "on"
+    id: camera
+conditions: []
+actions:
+  - if:
+      - condition: template
+        value_template: "{{ trigger.id == 'camera' }}"
+    then:
+      - condition: template
+        value_template: >-
+          {{ trigger.from_state is not none and trigger.to_state is not none
+             and not trigger.from_state.attributes.get('restored', false)
+             and not trigger.to_state.attributes.get('restored', false)
+             and states[camera].state == 'on'
+             and states[camera].last_changed == trigger.to_state.last_changed }}
+      - action: guest_wifi.record_detection
+        data:
+          entity_id: "{{ camera }}"
+          detection_id: "{{ camera ~ ':' ~ trigger.to_state.last_changed.isoformat() }}"
+        response_variable: recorded
+      - condition: template
+        value_template: "{{ recorded.get('recorded', false) }}"
+  - condition: template
+    value_template: "{{ is_state(camera, 'on') and is_state(door_lock, 'locked') }}"
+  - variables:
+      detection_id: "{{ camera ~ ':' ~ states[camera].last_changed.isoformat() }}"
+      detection_at: "{{ as_timestamp(states[camera].last_changed) }}"
+  - action: guest_wifi.get_pending_arrivals
+    data:
+      consumer_id: "{{ consumer }}"
+      elevated_maximum_age: "{{ elevated_window }}"
+      standard_maximum_age: "{{ standard_window }}"
+    response_variable: pending
+  - repeat:
+      for_each: "{{ pending.arrivals }}"
+      sequence:
+        - variables:
+            guest: "{{ repeat.item }}"
+            window: "{{ elevated_window if repeat.item.access_level == 'elevated' else standard_window }}"
+        - if:
+            - condition: template
+              value_template: &eligible >-
+                {% set p = states[guest.entity_id] %}
+                {% set t = p.attributes.get('tracked_device') or {} %}
+                {% set arrived = as_timestamp(guest.home_changed_at, 0) %}
+                {% set elapsed = as_timestamp(now()) - arrived %}
+                {% set camera_age = as_timestamp(now()) - (detection_at | float(0)) %}
+                {% set elevated = guest.access_level == 'elevated' %}
+                {% set override = states.input_boolean.guest_door_away_override %}
+                {% set timer = states.timer.elevated_guest_away_override %}
+                {% set expires = as_timestamp(timer.attributes.get('finishes_at'), 0) %}
+                {% set enabled_at = as_timestamp(override.last_changed) %}
+                {% set away_ok = elevated and override.state == 'on'
+                   and not override.attributes.get('restored', false)
+                   and timer.state == 'active' and not timer.attributes.get('restored', false)
+                   and enabled_at < arrived
+                   and as_timestamp(timer.last_changed) >= enabled_at
+                   and 0 < expires - as_timestamp(now()) <= 1800
+                   and 0 <= expires - enabled_at <= 1805 %}
+                {{ p.state == 'home' and p.attributes.get('person_uid') == guest.person_uid
+                   and p.attributes.get('access_level') == guest.access_level
+                   and p.attributes.get('blocked') == false
+                   and as_timestamp(p.attributes.get('home_changed_at'), 0) == arrived
+                   and t.get('type') == 'phone' and t.get('online') == true
+                   and t.get('mac') and t.get('mac') == p.attributes.get('tracked_device_mac')
+                   and t.get('device_id') is not none
+                   and arrived > 0 and 0 <= elapsed <= (window | float)
+                   and 0 <= camera_age <= (window | float)
+                   and ((detection_at | float) - arrived) | abs <= (window | float)
+                   and is_state(camera, 'on')
+                   and camera ~ ':' ~ states[camera].last_changed.isoformat() == detection_id
+                   and not states[camera].attributes.get('restored', false)
+                   and is_state(door_lock, 'locked')
+                   and is_state('input_boolean.elevated_guest_access' if elevated
+                                else 'input_boolean.standard_guest_access', 'on')
+                   and ((is_state(owner_phone, 'home')
+                         and not states[owner_phone].attributes.get('restored', false)) or away_ok) }}
+          then:
+            - action: guest_wifi.claim_arrival
+              data:
+                config_entry_id: "{{ guest.config_entry_id }}"
+                arrival_id: "{{ guest.arrival_id }}"
+                person_uid: "{{ guest.person_uid }}"
+                expected_access_level: "{{ guest.access_level }}"
+                maximum_age: "{{ window }}"
+                consumer_id: "{{ consumer }}"
+                detection_id: "{{ detection_id }}"
+              response_variable: claim
+            - if:
+                - condition: template
+                  value_template: >-
+                    {{ claim.get('claimed', false)
+                       and claim.get('person_uid') == guest.person_uid
+                       and claim.get('arrival_id') == guest.arrival_id
+                       and claim.get('config_entry_id') == guest.config_entry_id
+                       and claim.get('detection_id') == detection_id }}
+                - condition: template
+                  value_template: *eligible
+              then:
+                - action: lock.unlock
+                  target:
+                    entity_id: "{{ door_lock }}"
+                - stop: Arrival and detection consumed; no more unlocks in this run.
