@@ -255,3 +255,175 @@ The repo must be **public**: HACS can't install from private repos, and the HACS
 - **Auto-merge** (`.github/workflows/automerge.yml`) turns on auto-merge for every Dependabot PR, so it merges once **report / CI passed** is green. A PR that fails CI stays open. A new `pytest-homeassistant-custom-component` means a new Home Assistant core to test against, so the integration only merges updates that keep working on the latest HA.
 - **Releases:** every merge to `main` publishes a GitHub release `vX.Y.Z` with `guest_wifi.zip` attached. `hacs.json` has `zip_release` on, so HACS installs that zip, and its `manifest.json` carries the release version. You don't need to edit `version` by hand. The commit messages pick the version: `feat:` raises the minor number, `feat!:` or a `BREAKING CHANGE:` footer the major number, anything else the patch number.
 - **CodeQL fix PRs** (`.github/workflows/codeql-fix-prs.yml`) opens a PR with GitHub's suggested fix for each open CodeQL alert, once a day. Those are never merged automatically.
+
+## Native arrivals and one-time claims (0.2)
+
+`guest_wifi_person_arrived` is the event for automations that need a verified individual
+arrival. The existing `guest_wifi_person_home` event remains unchanged and can include
+replayed events; use the new event for arrival claims. Its payload is:
+
+```yaml
+person_uid: 6f1c...
+full_name: Maya Chen
+entity_id: device_tracker.guest_portal_person_maya_chen
+access_level: elevated
+home_changed_at: "2026-12-14T18:00:00+00:00"
+arrival_id: <sha256 of person UID and normalized actual portal arrival timestamp>
+config_entry_id: <portal integration entry ID>
+```
+
+The entity registry resolves `entity_id`, including user-renamed trackers. No phone
+number, email or MAC is added to this event or the new action responses. Arrival IDs
+are stable for a person/timestamp; always use `config_entry_id` as well to distinguish
+portals.
+
+An arrival requires all of the following: an observed authorized away baseline, a
+live `person_home` SSE event, and an existing coordinator snapshot that changes that
+same person from away to home with the same access level and tracked phone. The
+snapshot supplies the actual `home_changed_at`; the portal event must follow it by
+at most two seconds, must be no more than 90 seconds old, and must belong to the
+current stream connection. Initial snapshots, reconnect recovery, historical replay,
+attribute updates, promotions, unblocking and phone changes never create opportunities.
+If a snapshot gets ahead of the matching event, the opportunity is deliberately missed.
+Synchronize the HA and portal hosts' clocks with NTP.
+
+In **Settings > Devices & services > Guest Wi-Fi > Configure**, **Minimum continuous
+away duration** defaults to 300 seconds. The integration must observe that duration
+continuously, including before the first eligible arrival after startup/reconnection.
+This is in addition to the portal's own away grace period. A brief Wi-Fi dropout
+invalidates an opportunity and cannot immediately create another one. Startup, reload,
+stream loss and failed snapshots discard pending arrivals; they cannot be recovered
+from disk. After a failed snapshot, a new successful baseline is required.
+
+### Actions and responses
+
+These actions reuse the coordinator and never make an extra portal API request:
+
+| Action | Purpose / response |
+|---|---|
+| `guest_wifi.get_pending_arrivals` | Requires `response_variable`; returns `{arrivals: [...]}` with the event fields above. Optional `config_entry_id`, `access_level`, `maximum_age` (180 seconds by default), `elevated_maximum_age`, `standard_maximum_age`, and `consumer_id` (`default` by default). |
+| `guest_wifi.record_detection` | Record a current detection in RAM, accepting `entity_id` and `detection_id`. Returns `{recorded: true/false, detection_id: ...}` on success. |
+| `guest_wifi.claim_arrival` | Requires `arrival_id`, `person_uid`, `config_entry_id`, `expected_access_level`, `maximum_age`, `consumer_id`, and `detection_id`. Returns `{claimed: true, ...arrival fields..., detection_id: ...}` or `{claimed: false, reason: ...}`. |
+
+Call `record_detection` **only from a genuine off-to-on state trigger**, checking that
+both states exist and neither has the `restored` attribute. Recovery from unknown or
+unavailable must not call it. The detection ID is exactly
+`entity_id ~ ':' ~ trigger.to_state.last_changed.isoformat()`. This explicit action
+lets a camera detection precede the guest arrival without subscribing to all HA state
+changes or creating a tracking helper. As with other HA actions, callers are trusted
+automations; the action verifies the current on state and timestamp, while the caller
+verifies the preceding off state. Re-recording an existing detection does not reset its
+consumption. Use the complete example below to satisfy this caller contract.
+
+Immediately before consuming, a claim verifies the current coordinator snapshot,
+authorization, phone ownership/type/online status, person presence, identity,
+access level, unchanged arrival timestamp, registered tracker state, current detection
+state and unchanged detection timestamp. The stream must be connected, the most recent
+snapshot successful and no older than 330 seconds (the existing five-minute fallback
+plus 30 seconds). Both arrival and detection must be younger than `maximum_age`, and
+the absolute time between them must also fit that window. Unknown/missing data fails
+closed. A snapshot refresh does not itself prove the portal's upstream router poller
+is healthy; presence accuracy still depends on that poller and its grace period.
+
+Claim validation and both consumptions run in a single HA event-loop turn without
+awaits. Simultaneous claims cannot succeed twice. Consumption is per `consumer_id`:
+use a stable value such as `front_door` on **every** portal for that door. Detection
+consumption is shared across loaded portal entries, so the same camera detection
+cannot unlock twice through different portals. A separate `living_room_lights`
+consumer can independently consume that arrival/detection. Never generate a random
+consumer ID for each run. Failed validation consumes neither; a successful claim stays
+consumed even if a later condition or the unlock command fails.
+
+The ledgers are RAM only. Arrivals, detections and consumer tombstones expire after
+600 seconds; action age limits cannot exceed that retention. There are at most 4096
+arrival records per entry, 4096 shared detections and 4096 consumers per record.
+Capacity exhaustion rejects new records/claims rather than evicting valid tombstones.
+The person baseline and away/proof maps follow the current portal people. Individual
+claims use dictionary lookups; snapshot processing is linear in the existing people
+and their devices. Only nonempty ledgers schedule expiration callbacks. No new polling,
+entities, recorder writes, dependencies or ongoing background tasks are introduced.
+Unload cancels the entry's expiration callback; unloading the last portal also clears
+the shared detection store and its callback.
+
+### Automatic front door unlocking
+
+Paste each file separately into **Settings > Automations & scenes > Create automation >
+Create new automation > Edit in YAML**:
+
+- [Complete guest arrival unlock automation](examples/guest_arrival_unlock.yaml)
+- [Complete 30-minute elevated away override automation](examples/elevated_away_override.yaml)
+
+Both files are standalone automation objects, not lists or `configuration.yaml`
+fragments. They use your camera `binary_sensor.front_door_person` and lock
+`lock.front_door_bluetooth`. Replace `device_tracker.replace_with_your_phone` with
+your actual phone tracker. Timing values are near the beginning; keep the camera
+trigger's entity and `camera` variable consistent if you rename it. If changing the
+30-minute override duration, also change the main automation's 1800/1805-second
+expiration bounds.
+
+Keep these existing helpers (create through **Settings > Devices & services > Helpers**
+only if absent):
+
+| Helper | Setting |
+|---|---|
+| `input_boolean.elevated_guest_access` | Toggle; on for elevated access |
+| `input_boolean.standard_guest_access` | Toggle; off unless explicitly allowing standard guests |
+| `input_boolean.guest_door_away_override` | Toggle; off by default |
+| `timer.elevated_guest_away_override` | Timer; 00:30:00, Restore disabled |
+
+No additional tracking helpers, ledger sensors, or `configuration.yaml` changes are
+needed. The three guest count sensors can remain on dashboards, but the automation
+uses individual registered guest trackers and the ledger as its authority.
+
+Elevated guests get a 180-second window; standard guests get 30 seconds. Both camera
+orders work, but require a genuine camera off-to-on transition captured while the
+automation is enabled. A continuously on or restored camera does not produce a new
+detection. The lock must be locked and the camera must still be on with the same
+detection timestamp. Standard guests always require your phone home. Elevated guests
+require your phone home or a valid active override whose toggle was enabled **before**
+their actual arrival. Enabling it later cannot authorize an old arrival. The override
+resets on HA startup, cancels when disabled, and turns off on timer expiry, pause,
+unavailability or invalid state. Each guest can independently arrive during its
+30-minute lifetime. The elevated access toggle is always required.
+
+The main automation queues runs, checks every condition before claiming, then checks
+identity, presence, phone, access, timing, camera, your phone/override, toggle and lock
+again after a successful claim, immediately before `lock.unlock`. It stops after one
+unlock. A later camera detection cannot reuse the same individual's consumed arrival;
+another guest has their own opportunity. Unlock errors do not refund claims. Existing
+automatic relocking is untouched. HA cannot make external device state changes and a
+physical unlock transactional: a state can still change between the final condition
+and the lock receiving the command.
+
+Wi-Fi presence plus camera person detection cannot establish that the person at the
+door owns the connected phone. Presence can be delayed or stale, and this system may
+miss arrivals during outages, reconnects or short departures. Choose automatic door
+access with that limitation in mind.
+
+### Upgrade and validation
+
+For an unreleased local install, copy the complete updated `custom_components/guest_wifi`
+folder into `/config/custom_components/guest_wifi`, then restart HA. Existing config
+entries, entities, approvals and services are retained; no migration is needed.
+Install and enable both example automations after reviewing the entity IDs and helper
+states. A restart intentionally clears all pending opportunities. HACS installation
+is unchanged once an approved release is published. These changes do not publish a
+release; the repository's existing main-branch workflow releases automatically on
+merge, so review/approve publication before merging to main.
+
+Run the existing locked test environment on Python 3.14:
+
+```sh
+pip install --require-hashes -r requirements-test.txt
+ruff check .
+ruff format --check .
+docker build -t guest-wifi-portal:it tests/integration
+CI_IMAGE=guest-wifi-portal:it pytest --cov=custom_components/guest_wifi --cov-report=term-missing
+```
+
+The pinned lock targets Linux CI; on macOS its Bluetooth dependency requests an
+unlocked platform-only package. For tests that do not exercise Bluetooth, installing
+only the exact locked packages with `pip install --require-hashes --no-deps -r
+requirements-test.txt` runs the suite without changing the lock. The component suite
+executes both example YAML automations in a real HA core, alongside ledger, concurrent
+claim, reconciliation, lifecycle and existing regression tests.

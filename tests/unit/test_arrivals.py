@@ -1,0 +1,205 @@
+"""Arrival state machine tests use real portal-shaped people and event payloads."""
+
+from copy import deepcopy
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from custom_components.guest_wifi.arrivals import MAX_RECORDS, RETENTION, ArrivalLedger, timestamp
+
+START = datetime(2026, 12, 14, 12, tzinfo=UTC)
+
+
+def person(uid="u1", home=False, at=START):
+    return {
+        "person_uid": uid,
+        "name": "Guest",
+        "home": home,
+        "home_changed_at": at.isoformat(),
+        "blocked": False,
+        "access_level": "elevated",
+        "tracked_device_mac": uid,
+        "tracked_device_id": 1,
+        "devices": [
+            {
+                "device_id": 1,
+                "person_uid": uid,
+                "mac": uid,
+                "type": "phone",
+                "online": home,
+                "revoked": False,
+                "blocked": False,
+            }
+        ],
+    }
+
+
+def seed(*people, minimum_away=300):
+    ledger = ArrivalLedger(minimum_away)
+    ledger.connection(True, START)
+    assert ledger.reconcile({"people": list(people or [person()])}, START) == []
+    return ledger
+
+
+def arrive(ledger, p=None, seconds=301, proof=True):
+    now = START + timedelta(seconds=seconds)
+    p = deepcopy(p or person())
+    p.update(home=True, home_changed_at=now.isoformat())
+    p["devices"][0]["online"] = True
+    event = {
+        "at": now.isoformat(),
+        "data": {"person_uid": p["person_uid"], "home": True, "device_mac": p["tracked_device_mac"]},
+    }
+    if proof:
+        ledger.proof(event, now)
+    return ledger.reconcile({"people": [p]}, now), p, now, event
+
+
+def test_genuine_arrival_duplicate_events_snapshots_and_expiry():
+    ledger = seed()
+    arrivals, p, now, event = arrive(ledger)
+    assert len(arrivals) == 1
+    record = arrivals[0]
+    assert ledger.valid(record, now, 180, "door")
+    for _ in range(3):
+        ledger.proof(event, now)
+        assert not ledger.reconcile({"people": [p]}, now)
+    ledger.cleanup(now + timedelta(seconds=RETENTION + 1))
+    assert not ledger.records
+    assert not ledger.reconcile({"people": [p]}, now + timedelta(seconds=RETENTION + 1))
+
+
+def test_away_continuity_survives_repeated_snapshots():
+    ledger = seed()
+    for seconds in [30, 90, 150, 250]:
+        ledger.reconcile({"people": [person()]}, START + timedelta(seconds=seconds))
+    assert len(arrive(ledger)[0]) == 1
+
+
+@pytest.mark.parametrize("seconds", [0, 20, 299, 900])
+def test_temporary_disconnect_does_not_create_arrival(seconds):
+    assert not arrive(seed(), seconds=seconds)[0]
+
+
+def test_departure_return_new_identifier():
+    ledger = seed()
+    first, _p, now, _ = arrive(ledger)
+    away = person(at=now + timedelta(seconds=10))
+    ledger.reconcile({"people": [away]}, now + timedelta(seconds=10))
+    assert not ledger.records
+    second, _, _, _ = arrive(ledger, away, seconds=612)
+    assert second[0].arrival_id != first[0].arrival_id
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"access_level": "standard"},
+        {"access_level": "unknown"},
+        {"blocked": True},
+        {"tracked_device_mac": "new"},
+        {"tracked_device_id": 2},
+        {"tracked_device_mac": None},
+    ],
+)
+def test_identity_changes_never_arrive_and_invalidate(change):
+    ledger = seed()
+    p = person()
+    p.update(change)
+    assert not arrive(ledger, p)[0]
+    ledger = seed()
+    arrivals, p, now, _ = arrive(ledger)
+    p.update(change)
+    ledger.reconcile({"people": [p]}, now)
+    assert not ledger.records
+    assert not ledger.valid(arrivals[0], now, 180, "door")
+
+
+def test_unblocking_promotions_and_attribute_updates():
+    blocked = person()
+    blocked["blocked"] = True
+    ledger = seed(blocked)
+    assert not arrive(ledger)[0]
+    ledger = seed()
+    arrivals, p, now, _ = arrive(ledger)
+    p.update(name="Renamed", email="private@example.test")
+    assert not ledger.reconcile({"people": [p]}, now)
+    assert ledger.records[arrivals[0].arrival_id] is arrivals[0]
+
+
+def test_startup_reload_snapshot_recovery_and_replayed_proofs():
+    for proof in [False, True]:
+        ledger = seed(person(home=True))
+        assert not arrive(ledger, proof=proof)[0]
+    ledger = seed()
+    assert not arrive(ledger, proof=False)[0]
+    ledger = seed()
+    ledger.connection(False, START)
+    assert not arrive(ledger)[0]
+    ledger.connection(True, START + timedelta(seconds=302))
+    assert not arrive(ledger)[0]
+    ledger.clear()
+    assert not ledger.people and not ledger.records and not ledger.proofs and not ledger.away_since
+
+
+def test_multi_guest_independence_and_consumers():
+    ledger = seed(person("u1"), person("u2"))
+    now = START + timedelta(seconds=301)
+    people = [person(uid, True, now) for uid in ["u1", "u2"]]
+    for p in people:
+        ledger.proof(
+            {
+                "at": now.isoformat(),
+                "data": {"person_uid": p["person_uid"], "home": True, "device_mac": p["person_uid"]},
+            },
+            now,
+        )
+    arrivals = ledger.reconcile({"people": people}, now)
+    assert len(arrivals) == 2
+    arrivals[0].consumed.add("door")
+    assert not ledger.valid(arrivals[0], now, 180, "door")
+    assert ledger.valid(arrivals[0], now, 180, "lights")
+    assert ledger.valid(arrivals[1], now, 180, "door")
+    ledger.reconcile({"people": [people[1]]}, now)
+    assert len(ledger.records) == 1
+
+
+def test_stale_presence_future_timestamp_invalid_phone_and_bounded_records():
+    ledger = seed()
+    arrivals, _, now, _ = arrive(ledger)
+    assert not ledger.valid(arrivals[0], now + timedelta(seconds=331), 180, "door")
+    assert not ledger.valid(arrivals[0], now - timedelta(seconds=1), 180, "door")
+    for field, value in [("revoked", True), ("blocked", True), ("type", "other"), ("online", False)]:
+        p = person()
+        p["devices"][0][field] = value
+        if field == "online":
+            ledger = seed()
+            _, p, now, _event = arrive(ledger)
+            p["devices"][0][field] = value
+            ledger.reconcile({"people": [p]}, now)
+            assert not ledger.records
+        else:
+            assert not arrive(seed(), p)[0]
+    ledger = seed()
+    # Capacity exhaustion fails closed; it never evicts an unexpired consumed record.
+    from custom_components.guest_wifi.arrivals import Arrival
+
+    at = START + timedelta(seconds=301)
+    ledger.records = {str(i): Arrival(str(i), at, ()) for i in range(MAX_RECORDS)}
+    assert not arrive(ledger)[0]
+
+
+@pytest.mark.parametrize("value", [None, 1, "", "bad", "2026-12-14T12:00:00"])
+def test_timestamp_rejects_invalid_or_naive(value):
+    assert timestamp(value) is None
+
+
+@pytest.mark.parametrize("error", [ValueError, TypeError])
+def test_timestamp_parser_failure_is_closed(monkeypatch, error):
+    from custom_components.guest_wifi import arrivals
+
+    def fail(_value):
+        raise error
+
+    monkeypatch.setattr(arrivals.dt_util, "parse_datetime", fail)
+    assert timestamp("invalid") is None
