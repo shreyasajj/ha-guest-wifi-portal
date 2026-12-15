@@ -73,7 +73,8 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Requests we notified about, for actions that arrive before the next snapshot has them.
         self._requests: dict[str, dict] = {}
         self._unsub_action = None
-        self.arrivals = ArrivalLedger(entry.options.get("minimum_away_seconds", 300))
+        self._local_minimum_away = entry.options.get("minimum_away_seconds", 300)
+        self.arrivals = ArrivalLedger(self._local_minimum_away)
         # Passkey requests we notified about -> the person they are for (to clear them on a reset).
         # Kept in a store so a request resolved while Home Assistant is down still gets its notification cleared.
         self._passkey_notified: dict[str, str] = {}
@@ -115,6 +116,14 @@ class GuestWifiCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _process_arrivals(self, data: dict) -> None:
         """Reuse each existing snapshot; never request a separate presence poll."""
+        minimum_away = data.get("arrival_minimum_away_seconds")
+        if minimum_away is None:
+            minimum_away = self._local_minimum_away
+        if type(minimum_away) is int and 0 <= minimum_away <= 86400 and minimum_away != self.arrivals.minimum_away:
+            # A timing change requires a fresh away baseline and invalidates old claims.
+            self.arrivals.clear()
+            self.arrivals.minimum_away = minimum_away
+
         now = dt_util.utcnow()
         for arrival in self.arrivals.reconcile(data, now):
             # Coordinator and tracker states must be published before the event.
