@@ -23,9 +23,22 @@ async def call(hass, service, **data):
     return await hass.services.async_call(DOMAIN, service, data, blocking=True, return_response=True)
 
 
-async def setup_arrival(hass, aioclient_mock, freezer, rename=False, before_arrival=None, level="elevated"):
+async def setup_arrival(
+    hass,
+    aioclient_mock,
+    freezer,
+    rename=False,
+    before_arrival=None,
+    level="elevated",
+    *,
+    elapsed=301,
+    portal_minimum=None,
+    expected=True,
+):
     now = dt_util.utcnow()
     data = deepcopy(SNAPSHOT)
+    if portal_minimum is not None:
+        data["arrival_minimum_away_seconds"] = portal_minimum
     p = data["people"][0]
     p["access_level"] = level
     p.update(home=False, home_changed_at=(now - timedelta(seconds=10)).isoformat())
@@ -43,7 +56,7 @@ async def setup_arrival(hass, aioclient_mock, freezer, rename=False, before_arri
             "device_tracker.guest_portal_person_maya_chen", new_entity_id="device_tracker.my_renamed_guest"
         )
         await hass.async_block_till_done()
-    freezer.move_to(now + timedelta(seconds=301))
+    freezer.move_to(now + timedelta(seconds=elapsed))
     now = dt_util.utcnow()
     if before_arrival:
         await before_arrival()
@@ -60,7 +73,9 @@ async def setup_arrival(hass, aioclient_mock, freezer, rename=False, before_arri
     await coord._on_event(event)
     await coord.async_refresh()
     await hass.async_block_till_done()
-    assert len(fired) == 1
+    assert len(fired) == int(expected)
+    if not expected:
+        return entry, data, event, None, fired
     arrival = fired[0].data
     assert set(arrival) == {
         "arrival_id",
@@ -379,4 +394,38 @@ async def test_malformed_sse_device_event_invalidates_without_throwing(hass, aio
     entry, _, _, _, _ = await setup_arrival(hass, aioclient_mock, freezer)
     await entry.runtime_data._on_event({"type": "device_offline", "data": data})
     assert not (await call(hass, "get_pending_arrivals"))["arrivals"]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("portal_minimum", "elapsed", "expected"),
+    [
+        (0, 1, True),
+        (10, 9, False),
+        (10, 10, True),
+        (None, 10, False),
+        (True, 10, False),
+        (-1, 10, False),
+        (86401, 10, False),
+    ],
+)
+async def test_portal_controls_verified_arrival_timing(
+    hass, aioclient_mock, freezer, portal_minimum, elapsed, expected
+):
+    entry, *_ = await setup_arrival(
+        hass, aioclient_mock, freezer, elapsed=elapsed, portal_minimum=portal_minimum, expected=expected
+    )
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_changed_portal_timing_clears_pending_arrivals(hass, aioclient_mock, freezer):
+    entry, data, _, _, events = await setup_arrival(hass, aioclient_mock, freezer, elapsed=10, portal_minimum=10)
+    assert (await call(hass, "get_pending_arrivals"))["arrivals"]
+    coord = entry.runtime_data
+    coord.client.snapshot.return_value = {**data, "arrival_minimum_away_seconds": None}
+    await coord.async_refresh()
+    await hass.async_block_till_done()
+    assert len(events) == 1
+    assert not (await call(hass, "get_pending_arrivals"))["arrivals"]
+    assert coord.arrivals.minimum_away == 300
     assert await hass.config_entries.async_unload(entry.entry_id)

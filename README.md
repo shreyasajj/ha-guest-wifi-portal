@@ -322,9 +322,14 @@ attribute updates, promotions, unblocking and phone changes never create opportu
 If a snapshot gets ahead of the matching event, the opportunity is deliberately missed.
 Synchronize the HA and portal hosts' clocks with NTP.
 
-In **Settings > Devices & services > Guest Wi-Fi > Configure**, **Minimum continuous
-away duration** defaults to 300 seconds. The integration must observe that duration
-continuously, including before the first eligible arrival after startup/reconnection.
+Set `ARRIVAL_MINIMUM_AWAY_SECONDS` in the portal’s `.env` to manage this interval
+from the portal. The integration reads it from the existing snapshot. If it is omitted
+or the portal does not support it, **Minimum continuous away duration** under
+**Settings > Devices & services > Guest Wi-Fi > Configure** applies (default 300
+seconds). When the effective value changes, pending claims are cleared and the
+integration starts a fresh away baseline. The integration must observe the guest
+away continuously, including before the first eligible arrival after startup or
+reconnection.
 This is in addition to the portal's own away grace period. A brief Wi-Fi dropout
 invalidates an opportunity and cannot immediately create another one. Startup, reload,
 stream loss and failed snapshots discard pending arrivals. Events about unrelated devices
