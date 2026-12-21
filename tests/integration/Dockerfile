@@ -1,1 +1,1 @@
-FROM ghcr.io/shreyasajj/guest-wifi-portal:1.1.0@sha256:42a6f190b7760e207e93061e75dd388c2c6b003fd3720d129e04b223f837d884
+FROM ghcr.io/shreyasajj/guest-wifi-portal:1.5.1@sha256:ecd30db07e53a1f845f9646f6c6216801a0df9c819cd3c94e9db4eaca70f6112
